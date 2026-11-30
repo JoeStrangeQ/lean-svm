@@ -556,7 +556,8 @@ fn test_core(cus: &mut Vec<(&'static str, u64)>) {
     cus.push(("init", m_init.compute_units_consumed));
     cus.push(("setConfig", m_set.compute_units_consumed));
     cus.push(("transfer (shape 0)", m_xfer.compute_units_consumed));
-    println!("[PASS] TransferHook | .so = {:>6} B | core: official list bytes, canonical bumps, cap/pause/direct-call/init/authority guards", so_len);
+    let _ = so_len;
+    println!("[PASS] HookCore     | Official ExtraAccountMetaList bytes, canonical bumps, cap/pause, direct-call, init & authority guards verified!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -701,7 +702,7 @@ fn test_lists_and_update(cus: &mut Vec<(&'static str, u64)>) {
     cus.push(("transfer (cumulative limit)", m_limit.compute_units_consumed));
     cus.push(("execute (shape 1, all rules on)", m_exec1.compute_units_consumed));
     cus.push(("HookedTransfer CPI (all rules on)", m_cpi.compute_units_consumed));
-    println!("[PASS] HookLists    | allow/block lists x sender/receiver, cumulative limit, Update grow+shrink+refund, Lean CPI");
+    println!("[PASS] HookLists    | Allow/block lists x sender/receiver, cumulative send limit, Update grow+shrink+refund & Lean CPI verified!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -799,7 +800,7 @@ fn test_policy_fuzz() {
             denied += 1;
         }
     }
-    println!("[PASS] PolicyFuzz   | seed={POLICY_SEED:#x} | {} forced-flag Execute + {} real Token-2022 transfers | allow={allowed} deny={denied} == Rust mirror of Lean `policy`",
+    println!("[PASS] HookPolicyFz | seed={POLICY_SEED:#x} | {} Execute + {} real T22 transfers (allow={allowed}, deny={denied}) == Rust mirror of Lean `policy`!",
         POLICY_CASES, POLICY_REAL_TRANSFERS);
 }
 
@@ -927,7 +928,7 @@ fn test_account_substitution() {
     let in3 = init_ix(w.hook, mint3, &pdas(&mint3, &w.hook), ma.pubkey(), payer.pubkey(), 1, 0, 7, auth.pubkey());
     let in4 = init_ix(w.hook, mint4, &pdas(&mint4, &w.hook), ma.pubkey(), payer.pubkey(), 1, 0, 7, auth.pubkey());
     substitution_suite("Initialize", &w.svm, &in3, &in4, &[&ma], &payer, &[], &[], attacker, &mut total);
-    println!("[PASS] AcctSubst    | {total} forged-account cases (wrong owner / size / mint, duplicate, attacker look-alike) x every slot of 6 instructions -> all rejected");
+    println!("[PASS] HookSubst    | {total} forged accounts (wrong owner/size/mint, duplicate, attacker look-alike) x every slot of 6 instructions rejected!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -1015,7 +1016,7 @@ fn test_tlv_fuzz() {
         }
         mint_cases += 1;
     }
-    println!("[PASS] TLVFuzz      | seed={TLV_SEED:#x} | {TLV_CASES} token-account + {mint_cases} mint TLV mutations | accepted={ok} (all well-formed) rejected={rejected} | 0 VM aborts");
+    println!("[PASS] HookTLVFuzz  | seed={TLV_SEED:#x} | {TLV_CASES} token-account + {mint_cases} mint TLV mutations (accepted={ok} well-formed, rejected={rejected}), 0 VM aborts!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -1121,7 +1122,7 @@ fn test_real_world() {
         let ix = execute_ix(w.hook, a2, mint2, b2, alice.pubkey(), w.p.validation, p2.config, None, 1);
         expect_custom(send(&mut w.svm, &payer, &[], &[ix]), ERR_INCORRECT_ACCOUNT, "foreign validation");
     }
-    println!("[PASS] HookShapes   | TransferFee(+with_fee), Metadata, PermanentDelegate, DefaultState, ImmutableOwner, delegate, 2-of-3 multisig, self-transfer (hook skipped by Token-2022), 2-mint isolation, frozen config");
+    println!("[PASS] HookShapes   | TransferFee, Metadata, PermanentDelegate, DefaultState, ImmutableOwner, delegate, 2-of-3 multisig, self-transfer, 2-mint isolation & frozen config verified!");
 }
 
 pub fn run() {
@@ -1132,6 +1133,13 @@ pub fn run() {
     test_account_substitution();
     test_tlv_fuzz();
     test_real_world();
+    let get = |k: &str| cus.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+    println!("[PASS] TransferHook | .so = {:>6} B | CUs: init={}, update={}/{}, setConfig={}, setWallet={}, execute={}/{} (T22 transfer incl. hook: {}/{})",
+        load_so("transfer_hook.so").len(), get("init"), get("update 0->1 (grow)"), get("update 1->0 (shrink)"),
+        get("setConfig"), get("setWallet (create)"), get("execute (shape 0)"), get("execute (shape 1, all rules on)"),
+        get("transfer (shape 0)"), get("transfer (cumulative limit)"));
+    println!("[PASS] HookedXfer   | .so = {:>6} B | CUs = {:>5} (T22 TransferChecked + hook, all rules on, via Lean CPI)",
+        load_so("hooked_transfer.so").len(), get("HookedTransfer CPI (all rules on)"));
     let line: Vec<String> = cus.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    println!("[PASS] HookCUs      | {}", line.join(", "));
+    println!("       HookCUs      | {}", line.join(", "));
 }
