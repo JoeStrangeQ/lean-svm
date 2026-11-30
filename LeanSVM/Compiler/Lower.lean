@@ -183,11 +183,21 @@ private def valToReg (v : Val) : LowerM VReg := do
   | .ctorVal tag #[] => emitConst tag.toUInt64
   | .ctorVal tag #[.erased] => emitConst tag.toUInt64
   | .ctorVal 0 #[a, .erased] => valToReg a
-  | .ctorVal tag #[a] =>
-    -- Single-field wrapper (e.g. `UInt64.mk`, `BitVec.ofFin`, `Fin.mk`)
-    if tag == 0 then valToReg a else emitConst tag.toUInt64
+  -- [botbot patch] guard-nonscalar: single-field wrapper of constructor 0 (e.g.
+  -- `UInt64.mk`, `BitVec.ofFin`, `Fin.mk`) is a genuine scalar; keep collapsing it.
+  | .ctorVal 0 #[a] => valToReg a
+  -- [botbot patch] guard-nonscalar: a non-zero constructor tag with a real payload
+  -- field is a tagged value (`Option.some`, `Except.ok`, ...) that needs a tag
+  -- register PLUS payload register(s). The old code returned just the tag and
+  -- silently dropped the payload (read back as 0). Reject instead of miscompiling.
+  | .ctorVal tag #[_] =>
+    throw s!"non-scalar value cannot be lowered to one register: constructor tag {tag} carries a payload that would be lost: {repr v}"
   | .structVal #[a] => valToReg a
-  | .dynCtor tag _ => return tag
+  -- [botbot patch] guard-nonscalar: a dynamically-tagged value that carries payload
+  -- registers is non-scalar; returning only its tag dropped the payload.
+  | .dynCtor tag payloads =>
+    if payloads.isEmpty then return tag
+    else throw s!"non-scalar value cannot be lowered to one register: dynamic tag carries a payload that would be lost: {repr v}"
   | other => throw s!"expected scalar value for register, got: {repr other}"
 
 /-- Extract compile-time constant `Nat` if available (for `stackAlloc`, widths, etc.). -/
@@ -229,6 +239,22 @@ private def isErasedType (ty : Expr) : Bool :=
   | .const n _ =>
     n == ``Unit || n == ``PUnit || n == ``LeanSVM.SvmState || n == `lcErased || n == `lcAny
   | _ => false
+
+/-- [botbot patch] guard-nonscalar: `lcAny` is a type LCNF failed to resolve. It
+    may stand for a non-scalar value (e.g. a tuple field deferred across a join
+    point). -/
+private def isLcAny (ty : Expr) : Bool :=
+  match ty.getAppFn with
+  | .const n _ => n == `lcAny
+  | _ => false
+
+/-- [botbot patch] guard-nonscalar: erased type that is NOT `lcAny`. At a register
+    boundary (join-point / loop / outlined-helper param) an `lcAny` param was
+    previously erased, so a non-scalar argument was silently dropped and read back
+    as 0. We no longer erase `lcAny` there: it reserves one register, and the strict
+    `valToReg` / projection guards then reject any value too wide to fit. -/
+private def isErasedParamType (ty : Expr) : Bool :=
+  isErasedType ty && !isLcAny ty
 
 /-- Map `Val` of a `SolanaM Unit` / `UInt64` entrypoint return to the `r0` exit code `VReg`. -/
 private def lowerEntryReturn (v : Val) : LowerM Unit := do
@@ -1050,7 +1076,7 @@ partial def lowerCode
                           let mut valIdx : Nat := 0
                           let mut overflowParams : Array (FVarId × Nat) := #[]
                           for p in calleeDecl.params do
-                            if isErasedType p.type then
+                            if isErasedParamType p.type then
                               hKinds := hKinds.push false
                               hEnv := hEnv.insert p.fvarId .erased
                             else
@@ -1073,7 +1099,7 @@ partial def lowerCode
                             hEnv := hEnv.insert fid (.reg vr)
                         else
                           for p in calleeDecl.params do
-                            if isErasedType p.type then
+                            if isErasedParamType p.type then
                               hKinds := hKinds.push false
                               hEnv := hEnv.insert p.fvarId .erased
                             else
@@ -1126,7 +1152,7 @@ partial def lowerCode
                           let mut loopParams : Array VReg := #[]
                           let mut loopEnv : Std.HashMap FVarId Val := {}
                           for p in calleeDecl.params do
-                            if isErasedType p.type then
+                            if isErasedParamType p.type then
                               loopEnv := loopEnv.insert p.fvarId .erased
                             else
                               let lr ← freshVReg
@@ -1234,7 +1260,7 @@ partial def lowerCode
                     for idx in [0:calleeDecl.params.size] do
                       let p := calleeDecl.params[idx]!
                       let av := argVals.getD idx .erased
-                      if isErasedType p.type || (match av with | .erased => true | _ => false) then
+                      if isErasedParamType p.type || (match av with | .erased => true | _ => false) then
                         pKinds := pKinds.push false
                         calleeEnv := calleeEnv.insert p.fvarId .erased
                       else
@@ -1353,7 +1379,7 @@ partial def lowerCode
     let mut pKinds : Array Bool := #[]
     let mut jpEnv := envMap
     for p in jpDecl.params do
-      if isErasedType p.type then
+      if isErasedParamType p.type then
         pKinds := pKinds.push false
         jpEnv := jpEnv.insert p.fvarId .erased
       else
