@@ -1263,6 +1263,336 @@ fn bench_vs_rust() {
     println!("==================================================================================");
 }
 
+// ---------------------------------------------------------------------------------
+// Token-2022 transfer hook (Examples.TransferHook) + hooked CPI (Examples.HookedTransfer)
+// ---------------------------------------------------------------------------------
+
+const HOOK_EXECUTE_DISC: [u8; 8] = [105, 37, 101, 197, 75, 251, 102, 26];
+const HOOK_INIT_DISC: [u8; 8] = [43, 34, 13, 49, 167, 88, 235, 235];
+const HOOK_SET_CONFIG_DISC: [u8; 8] = [152, 193, 193, 15, 46, 216, 211, 175];
+const HOOK_ERR_OUTSIDE_TRANSFER: u32 = 2_110_272_655;
+const HOOK_ERR_INCORRECT_ACCOUNT: u32 = 2_110_272_652;
+const HOOK_ERR_INCORRECT_MINT_AUTH: u32 = 2_110_272_654;
+const HOOK_ERR_DENIED: u32 = 0x7444;
+/// Token-2022 account with the `TransferHookAccount` extension: 165 base + 1 type + 4 TLV + 1.
+const HOOKED_TOKEN_ACCOUNT_LEN: usize = 171;
+/// Offset of `TransferHookAccount.transferring` in such an account.
+const TRANSFERRING_OFFSET: usize = 170;
+
+fn expect_custom(res: litesvm::types::TransactionResult, code: u32, what: &str) {
+    let err = match res {
+        Ok(_) => panic!("{what}: expected Custom({code}) but the transaction succeeded"),
+        Err(e) => format!("{:?}", e.err),
+    };
+    assert!(err.contains(&format!("Custom({code})")), "{what}: expected Custom({code}), got {err}");
+}
+
+fn expect_err(res: litesvm::types::TransactionResult, what: &str) -> String {
+    match res {
+        Ok(_) => panic!("{what}: expected failure but the transaction succeeded"),
+        Err(e) => format!("{:?}", e.err),
+    }
+}
+
+/// Token-2022 mint with the `TransferHook` extension pointing at `hook_prog`.
+fn create_hooked_mint(svm: &mut LiteSVM, payer: &Keypair, mint_auth: Address, hook_prog: Address, decimals: u8) -> Address {
+    let mint = Address::new_unique();
+    // 165 (base, padded) + 1 (AccountType) + 4 (TLV header) + 64 (TransferHook)
+    svm.set_account(mint, Account {
+        lamports: 10_000_000, data: vec![0u8; 234], owner: SPL_TOKEN_2022_ID, ..Default::default()
+    }).unwrap();
+    let mut data = vec![36u8, 0u8]; // TransferHookExtension::Initialize
+    data.extend_from_slice(mint_auth.as_ref());
+    data.extend_from_slice(hook_prog.as_ref());
+    send_ix(svm, payer, &[], Instruction {
+        program_id: SPL_TOKEN_2022_ID, accounts: vec![AccountMeta::new(mint, false)], data,
+    }).expect("InitializeTransferHook failed");
+    let mut data = vec![20u8, decimals]; // InitializeMint2
+    data.extend_from_slice(mint_auth.as_ref());
+    data.push(0);
+    send_ix(svm, payer, &[], Instruction {
+        program_id: SPL_TOKEN_2022_ID, accounts: vec![AccountMeta::new(mint, false)], data,
+    }).expect("InitializeMint2 (hooked) failed");
+    mint
+}
+
+fn create_hooked_token_account(svm: &mut LiteSVM, payer: &Keypair, mint: Address, owner: Address) -> Address {
+    let acc = Address::new_unique();
+    svm.set_account(acc, Account {
+        lamports: 10_000_000, data: vec![0u8; HOOKED_TOKEN_ACCOUNT_LEN], owner: SPL_TOKEN_2022_ID, ..Default::default()
+    }).unwrap();
+    let mut data = vec![18u8];
+    data.extend_from_slice(owner.as_ref());
+    send_ix(svm, payer, &[], Instruction {
+        program_id: SPL_TOKEN_2022_ID,
+        accounts: vec![AccountMeta::new(acc, false), AccountMeta::new_readonly(mint, false)],
+        data,
+    }).expect("InitializeAccount3 (hooked) failed");
+    acc
+}
+
+struct HookPdas { validation: Address, validation_bump: u8, config: Address, config_bump: u8 }
+
+fn hook_pdas(mint: &Address, hook: &Address) -> HookPdas {
+    let (validation, validation_bump) = Address::find_program_address(&[b"extra-account-metas", mint.as_ref()], hook);
+    let (config, config_bump) = Address::find_program_address(&[b"config", mint.as_ref()], hook);
+    HookPdas { validation, validation_bump, config, config_bump }
+}
+
+fn hook_init_ix(hook: Address, mint: Address, pdas: &HookPdas, mint_auth: Address, payer: Address,
+                paused: u8, max_amount: u64, authority: Address) -> Instruction {
+    let mut data = HOOK_INIT_DISC.to_vec();
+    data.push(pdas.validation_bump);
+    data.push(pdas.config_bump);
+    data.push(paused);
+    data.extend_from_slice(&max_amount.to_le_bytes());
+    data.extend_from_slice(authority.as_ref());
+    Instruction {
+        program_id: hook,
+        accounts: vec![
+            AccountMeta::new(pdas.validation, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(mint_auth, true),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            AccountMeta::new(pdas.config, false),
+            AccountMeta::new(payer, true),
+        ],
+        data,
+    }
+}
+
+fn hook_set_config_ix(hook: Address, config: Address, authority: Address, paused: u8, max_amount: u64, new_auth: Address) -> Instruction {
+    let mut data = HOOK_SET_CONFIG_DISC.to_vec();
+    data.push(paused);
+    data.extend_from_slice(&max_amount.to_le_bytes());
+    data.extend_from_slice(new_auth.as_ref());
+    Instruction {
+        program_id: hook,
+        accounts: vec![AccountMeta::new(config, false), AccountMeta::new_readonly(authority, true)],
+        data,
+    }
+}
+
+/// Token-2022 `TransferChecked` with the hook's extra accounts appended.
+fn hooked_transfer_ix(hook: Address, pdas: &HookPdas, src: Address, mint: Address, dst: Address, owner: Address, amount: u64, decimals: u8) -> Instruction {
+    let mut data = vec![12u8];
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.push(decimals);
+    Instruction {
+        program_id: SPL_TOKEN_2022_ID,
+        accounts: vec![
+            AccountMeta::new(src, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new(dst, false),
+            AccountMeta::new_readonly(owner, true),
+            AccountMeta::new_readonly(pdas.config, false),
+            AccountMeta::new_readonly(hook, false),
+            AccountMeta::new_readonly(pdas.validation, false),
+        ],
+        data,
+    }
+}
+
+fn hook_execute_ix(hook: Address, src: Address, mint: Address, dst: Address, owner: Address, validation: Address, config: Address, amount: u64) -> Instruction {
+    let mut data = HOOK_EXECUTE_DISC.to_vec();
+    data.extend_from_slice(&amount.to_le_bytes());
+    Instruction {
+        program_id: hook,
+        accounts: vec![
+            AccountMeta::new_readonly(src, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(dst, false),
+            AccountMeta::new_readonly(owner, false),
+            AccountMeta::new_readonly(validation, false),
+            AccountMeta::new_readonly(config, false),
+        ],
+        data,
+    }
+}
+
+fn set_transferring(svm: &mut LiteSVM, acc: &Address, on: bool) {
+    let mut a = svm.get_account(acc).unwrap();
+    a.data[TRANSFERRING_OFFSET] = on as u8;
+    svm.set_account(*acc, a).unwrap();
+}
+
+fn test_transfer_hook() {
+    let hook_so = load_so("transfer_hook.so");
+    let caller_so = load_so("hooked_transfer.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    let mint_auth = Keypair::new();
+    let cfg_auth = Keypair::new();
+    let alice = Keypair::new();
+    let bob = Keypair::new();
+    let mallory = Keypair::new();
+    let hook = Address::new_unique();
+    let caller = Address::new_unique();
+    svm.add_program(hook, &hook_so).unwrap();
+    svm.add_program(caller, &caller_so).unwrap();
+    for k in [&payer, &mint_auth, &cfg_auth, &alice, &bob, &mallory] {
+        svm.airdrop(&k.pubkey(), 5_000_000_000).unwrap();
+    }
+    let dec = 6u8;
+
+    let mint = create_hooked_mint(&mut svm, &payer, mint_auth.pubkey(), hook, dec);
+    let pdas = hook_pdas(&mint, &hook);
+    let alice_ta = create_hooked_token_account(&mut svm, &payer, mint, alice.pubkey());
+    let bob_ta = create_hooked_token_account(&mut svm, &payer, mint, bob.pubkey());
+    mint_tokens(&mut svm, &payer, SPL_TOKEN_2022_ID, mint, alice_ta, &mint_auth, 1_000_000);
+
+    // Init by someone who is not the mint authority -> rejected.
+    expect_custom(send_ix(&mut svm, &payer, &[&mallory], hook_init_ix(hook, mint, &pdas, mallory.pubkey(), payer.pubkey(), 0, 1_000, cfg_auth.pubkey())),
+        HOOK_ERR_INCORRECT_MINT_AUTH, "init by non-mint-authority");
+    // Wrong bump -> invoke_signed seed check rejects it.
+    let bad = HookPdas { validation: pdas.validation, validation_bump: pdas.validation_bump.wrapping_sub(1), config: pdas.config, config_bump: pdas.config_bump };
+    expect_err(send_ix(&mut svm, &payer, &[&mint_auth], hook_init_ix(hook, mint, &bad, mint_auth.pubkey(), payer.pubkey(), 0, 1_000, cfg_auth.pubkey())), "init with wrong bump");
+
+    // Pre-fund the validation PDA (griefing attempt); init must still succeed.
+    svm.set_account(pdas.validation, Account { lamports: 1, owner: SYSTEM_PROGRAM_ID, ..Default::default() }).unwrap();
+    let m_init = send_ix(&mut svm, &payer, &[&mint_auth], hook_init_ix(hook, mint, &pdas, mint_auth.pubkey(), payer.pubkey(), 0, 1_000, cfg_auth.pubkey()))
+        .expect("hook init failed");
+    let list = svm.get_account(&pdas.validation).unwrap();
+    assert_eq!(list.owner, hook);
+    assert!(list.lamports >= svm.minimum_balance_for_rent_exemption(51), "validation not rent-exempt");
+    let mut want = HOOK_EXECUTE_DISC.to_vec();
+    want.extend_from_slice(&39u32.to_le_bytes());
+    want.extend_from_slice(&1u32.to_le_bytes());
+    want.push(1);
+    let mut seeds = [0u8; 32];
+    seeds[..10].copy_from_slice(&[1, 6, b'c', b'o', b'n', b'f', b'i', b'g', 3, 1]);
+    want.extend_from_slice(&seeds);
+    want.extend_from_slice(&[0, 0]);
+    assert_eq!(list.data, want, "ExtraAccountMetaList bytes");
+    let cfg = svm.get_account(&pdas.config).unwrap();
+    assert_eq!(cfg.owner, hook);
+    assert!(cfg.lamports >= svm.minimum_balance_for_rent_exemption(80), "config not rent-exempt");
+    assert_eq!(&cfg.data[0..4], b"THCF");
+    assert_eq!(&cfg.data[8..40], mint.as_ref());
+    assert_eq!(&cfg.data[40..72], cfg_auth.pubkey().as_ref());
+    assert_eq!(u64::from_le_bytes(cfg.data[72..80].try_into().unwrap()), 1_000);
+
+    // Re-init rejected.
+    expect_err(send_ix(&mut svm, &payer, &[&mint_auth], hook_init_ix(hook, mint, &pdas, mint_auth.pubkey(), payer.pubkey(), 0, 5, mallory.pubkey())), "re-init");
+
+    // 1. Transfer under the cap goes through Token-2022 -> hook.
+    let m_xfer = send_ix(&mut svm, &payer, &[&alice], hooked_transfer_ix(hook, &pdas, alice_ta, mint, bob_ta, alice.pubkey(), 400, dec))
+        .expect("transfer under cap failed");
+    assert_eq!(token_balance(&svm, &bob_ta), 400);
+    assert_eq!(svm.get_account(&alice_ta).unwrap().data[TRANSFERRING_OFFSET], 0, "flag must be cleared after transfer");
+    // Exactly at the cap is allowed.
+    send_ix(&mut svm, &payer, &[&alice], hooked_transfer_ix(hook, &pdas, alice_ta, mint, bob_ta, alice.pubkey(), 1_000, dec))
+        .expect("transfer at cap failed");
+    // 2. Over the cap -> denied by the hook.
+    expect_custom(send_ix(&mut svm, &payer, &[&alice], hooked_transfer_ix(hook, &pdas, alice_ta, mint, bob_ta, alice.pubkey(), 1_001, dec)),
+        HOOK_ERR_DENIED, "over cap");
+    // Missing hook accounts -> Token-2022 cannot run the hook.
+    let mut short = hooked_transfer_ix(hook, &pdas, alice_ta, mint, bob_ta, alice.pubkey(), 10, dec);
+    short.accounts.truncate(4);
+    expect_err(send_ix(&mut svm, &payer, &[&alice], short), "transfer without extra accounts");
+
+    // 3. Config updates: non-authority rejected (even the mint authority), bad flag rejected.
+    expect_err(send_ix(&mut svm, &payer, &[&mallory], hook_set_config_ix(hook, pdas.config, mallory.pubkey(), 1, 1_000, mallory.pubkey())), "set_config by non-authority");
+    expect_err(send_ix(&mut svm, &payer, &[&mint_auth], hook_set_config_ix(hook, pdas.config, mint_auth.pubkey(), 1, 1_000, mint_auth.pubkey())), "set_config by mint authority");
+    let mut unsigned = hook_set_config_ix(hook, pdas.config, cfg_auth.pubkey(), 1, 1_000, cfg_auth.pubkey());
+    unsigned.accounts[1].is_signer = false;
+    expect_err(send_ix(&mut svm, &payer, &[], unsigned), "set_config unsigned");
+    expect_err(send_ix(&mut svm, &payer, &[&cfg_auth], hook_set_config_ix(hook, pdas.config, cfg_auth.pubkey(), 2, 1_000, cfg_auth.pubkey())), "set_config paused=2");
+    let m_set = send_ix(&mut svm, &payer, &[&cfg_auth], hook_set_config_ix(hook, pdas.config, cfg_auth.pubkey(), 1, 1_000, cfg_auth.pubkey()))
+        .expect("pause failed");
+    // 4. Paused -> even a tiny transfer is denied.
+    expect_custom(send_ix(&mut svm, &payer, &[&alice], hooked_transfer_ix(hook, &pdas, alice_ta, mint, bob_ta, alice.pubkey(), 1, dec)),
+        HOOK_ERR_DENIED, "paused");
+    send_ix(&mut svm, &payer, &[&cfg_auth], hook_set_config_ix(hook, pdas.config, cfg_auth.pubkey(), 0, 2_000, cfg_auth.pubkey()))
+        .expect("unpause failed");
+    send_ix(&mut svm, &payer, &[&alice], hooked_transfer_ix(hook, &pdas, alice_ta, mint, bob_ta, alice.pubkey(), 1_500, dec))
+        .expect("transfer under raised cap failed");
+
+    // 5. Calling Execute directly (not inside a transfer) -> rejected.
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), pdas.validation, pdas.config, 1)),
+        HOOK_ERR_OUTSIDE_TRANSFER, "direct execute");
+
+    // 6. Wrong validation / config accounts. Force the transferring flag so the account checks are
+    //    what is tested (in a real transfer Token-2022 resolves these itself).
+    let mint2 = create_hooked_mint(&mut svm, &payer, mint_auth.pubkey(), hook, dec);
+    let pdas2 = hook_pdas(&mint2, &hook);
+    send_ix(&mut svm, &payer, &[&mint_auth], hook_init_ix(hook, mint2, &pdas2, mint_auth.pubkey(), payer.pubkey(), 0, u64::MAX, cfg_auth.pubkey()))
+        .expect("init mint2 failed");
+    set_transferring(&mut svm, &alice_ta, true);
+    set_transferring(&mut svm, &bob_ta, true);
+    let m_exec = send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), pdas.validation, pdas.config, 7))
+        .expect("forced-flag execute with correct accounts must pass");
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), pdas.validation, pdas2.config, 7)),
+        HOOK_ERR_INCORRECT_ACCOUNT, "config of another mint");
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), pdas2.validation, pdas.config, 7)),
+        HOOK_ERR_INCORRECT_ACCOUNT, "validation of another mint");
+    let fake_cfg = Address::new_unique();
+    let fake_list = Address::new_unique();
+    let real_cfg = svm.get_account(&pdas.config).unwrap();
+    let real_list = svm.get_account(&pdas.validation).unwrap();
+    svm.set_account(fake_cfg, Account { owner: SYSTEM_PROGRAM_ID, ..real_cfg.clone() }).unwrap();
+    svm.set_account(fake_list, real_list.clone()).unwrap(); // owned by the hook, but not the PDA
+    expect_err(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), pdas.validation, fake_cfg, 7)), "config not owned by hook");
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), fake_list, pdas.config, 7)),
+        HOOK_ERR_INCORRECT_ACCOUNT, "validation at a non-PDA address");
+    svm.set_account(fake_list, Account { owner: SYSTEM_PROGRAM_ID, ..real_list }).unwrap();
+    svm.expire_blockhash(); // same tx bytes as the previous case
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), fake_list, pdas.config, 7)),
+        HOOK_ERR_INCORRECT_ACCOUNT, "validation not owned by hook");
+    // Token accounts of another mint / dup slot / over cap with forced flag.
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint2, bob_ta, alice.pubkey(), pdas2.validation, pdas2.config, 7)),
+        HOOK_ERR_INCORRECT_ACCOUNT, "token accounts of another mint");
+    expect_err(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, alice_ta, alice.pubkey(), pdas.validation, pdas.config, 7)), "duplicate token account");
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), pdas.validation, pdas.config, 2_001)),
+        HOOK_ERR_DENIED, "forced-flag execute over cap");
+    set_transferring(&mut svm, &bob_ta, false);
+    expect_custom(send_ix(&mut svm, &payer, &[], hook_execute_ix(hook, alice_ta, mint, bob_ta, alice.pubkey(), pdas.validation, pdas.config, 7)),
+        HOOK_ERR_OUTSIDE_TRANSFER, "destination not transferring");
+    set_transferring(&mut svm, &alice_ta, false);
+
+    // 7. A Lean program moves the hooked token through tokenTransferCheckedWithExtras.
+    let caller_ix = |amount: u64, extras: &[Address], prog: Address| {
+        let mut data = amount.to_le_bytes().to_vec();
+        data.push(dec);
+        let mut accounts = vec![
+            AccountMeta::new_readonly(alice.pubkey(), true),
+            AccountMeta::new(alice_ta, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new(bob_ta, false),
+            AccountMeta::new_readonly(prog, false),
+        ];
+        accounts.extend(extras.iter().map(|a| AccountMeta::new_readonly(*a, false)));
+        Instruction { program_id: caller, accounts, data }
+    };
+    let extras = [pdas.config, hook, pdas.validation];
+    let bob_before = token_balance(&svm, &bob_ta);
+    let m_cpi = send_ix(&mut svm, &payer, &[&alice], caller_ix(250, &extras, SPL_TOKEN_2022_ID))
+        .expect("hooked transfer via Lean CPI failed");
+    assert_eq!(token_balance(&svm, &bob_ta) - bob_before, 250);
+    expect_custom(send_ix(&mut svm, &payer, &[&alice], caller_ix(2_001, &extras, SPL_TOKEN_2022_ID)),
+        HOOK_ERR_DENIED, "CPI over cap");
+    expect_err(send_ix(&mut svm, &payer, &[&alice], caller_ix(10, &extras[..1], SPL_TOKEN_2022_ID)), "CPI missing hook accounts");
+    expect_err(send_ix(&mut svm, &payer, &[&alice], caller_ix(10, &extras, SPL_TOKEN_ID)), "CPI with classic token program");
+    let fake_tok = Address::new_unique();
+    svm.add_program(fake_tok, &load_so("noop.so")).unwrap();
+    expect_err(send_ix(&mut svm, &payer, &[&alice], caller_ix(10, &extras, fake_tok)), "CPI with spoofed token program");
+    let mut unsigned = caller_ix(10, &extras, SPL_TOKEN_2022_ID);
+    unsigned.accounts[0].is_signer = false;
+    expect_err(send_ix(&mut svm, &payer, &[], unsigned), "CPI without authority signature");
+    let nine: Vec<Address> = (0..9).map(|_| pdas.config).collect();
+    expect_err(send_ix(&mut svm, &payer, &[&alice], caller_ix(10, &nine, SPL_TOKEN_2022_ID)), "CPI with 9 extras");
+
+    println!(
+        "[PASS] TransferHook | .so = {:>6} B | CUs: init={}, setConfig={}, execute={}, transfer(T22+hook)={}",
+        hook_so.len(), m_init.compute_units_consumed, m_set.compute_units_consumed,
+        m_exec.compute_units_consumed, m_xfer.compute_units_consumed
+    );
+    println!(
+        "[PASS] HookedXfer   | .so = {:>6} B | CUs: transfer via Lean CPI (T22+hook)={}",
+        caller_so.len(), m_cpi.compute_units_consumed
+    );
+}
+
 fn main() {
     println!("==================================================================================");
     println!("  lean-svm Full LiteSVM Verification & CU Benchmarks (SPL Token + Token-2022)");
@@ -1275,9 +1605,10 @@ fn main() {
     test_lending();
     test_dutch_auction();
     test_bonding_curve();
+    test_transfer_hook();
     test_security_regressions();
     test_compiler_optimizations();
     bench_vs_rust();
-    println!("  ALL 8 FORMALLY VERIFIED LEAN 4 PROGRAMS + HEAD-TO-HEAD RUST BENCHMARKS PASSED!");
+    println!("  ALL 10 FORMALLY VERIFIED LEAN 4 PROGRAMS + HEAD-TO-HEAD RUST BENCHMARKS PASSED!");
     println!("==================================================================================");
 }

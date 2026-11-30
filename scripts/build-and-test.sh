@@ -4,7 +4,7 @@ set -euo pipefail
 echo "=== 1. Build Lean 4 SDK, compiler, and kernel-check all formal proofs ==="
 lake build
 
-echo "=== 2. Compile all 8 Lean 4 programs directly to Solana sBPF ELF64 (.so) ==="
+echo "=== 2. Compile all 10 Lean 4 programs directly to Solana sBPF ELF64 (.so) ==="
 mkdir -p build
 lake exe lean-svm build Examples.Noop         Examples.Noop.entrypoint         -o build/noop.so
 lake exe lean-svm build Examples.Counter      Examples.Counter.entrypoint      -o build/counter.so
@@ -14,6 +14,8 @@ lake exe lean-svm build Examples.Amm          Examples.Amm.entrypoint          -
 lake exe lean-svm build Examples.Lending      Examples.Lending.entrypoint      -o build/lending.so
 lake exe lean-svm build Examples.DutchAuction Examples.DutchAuction.entrypoint -o build/dutch_auction.so
 lake exe lean-svm build Examples.BondingCurve Examples.BondingCurve.entrypoint -o build/bonding_curve.so
+lake exe lean-svm build Examples.TransferHook Examples.TransferHook.entrypoint -o build/transfer_hook.so
+lake exe lean-svm build Examples.HookedTransfer Examples.HookedTransfer.entrypoint -o build/hooked_transfer.so
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.entrypoint -o build/compiler_regression.so
 
 echo "=== 2b. Verify bit-for-bit reproducible compiler builds (independent invocations) ==="
@@ -21,6 +23,7 @@ REPRO_DIR=$(mktemp -d)
 trap 'rm -rf "$REPRO_DIR"' EXIT
 for pair in "Examples.Counter:Examples.Counter.entrypoint:counter.so" \
             "Examples.Amm:Examples.Amm.entrypoint:amm.so" \
+            "Examples.TransferHook:Examples.TransferHook.entrypoint:transfer_hook.so" \
             "Examples.CompilerRegression:Examples.CompilerRegression.entrypoint:compiler_regression.so"; do
   IFS=':' read -r mod entry outf <<< "$pair"
   lake exe lean-svm build "$mod" "$entry" -o "$REPRO_DIR/$outf" >/dev/null
