@@ -1180,13 +1180,21 @@ fn test_real_world() {
     say!("[PASS] HookShapes   | TransferFee, Metadata, PermanentDelegate, DefaultState, ImmutableOwner, delegate, 2-of-3 multisig, self-transfer, 2-mint isolation & frozen config verified!");
 }
 
-fn run_suites(cus: &mut Vec<(&'static str, u64)>) {
-    test_core(cus);
-    test_lists_and_update(cus);
-    test_policy_fuzz();
-    test_account_substitution();
-    test_tlv_fuzz();
-    test_real_world();
+/// Runs every suite; returns the number of traced transactions per suite.
+fn run_suites(cus: &mut Vec<(&'static str, u64)>) -> Vec<(&'static str, usize)> {
+    let mut counts = vec![];
+    let mut mark = |name: &'static str, counts: &mut Vec<(&'static str, usize)>| {
+        let total = TRACE.lock().unwrap().len();
+        let before: usize = counts.iter().map(|(_, c)| *c).sum();
+        counts.push((name, total - before));
+    };
+    test_core(cus); mark("core", &mut counts);
+    test_lists_and_update(cus); mark("lists+update", &mut counts);
+    test_policy_fuzz(); mark("policy-fuzz", &mut counts);
+    test_account_substitution(); mark("substitution", &mut counts);
+    test_tlv_fuzz(); mark("tlv-fuzz", &mut counts);
+    test_real_world(); mark("real-world", &mut counts);
+    counts
 }
 
 /// Run every hook suite against `Examples.TransferHook` and again against its `#![no_std]` Rust
@@ -1199,8 +1207,8 @@ pub fn run() {
         ADDR_NEXT.store(1, Ordering::Relaxed);
         TRACE.lock().unwrap().clear();
         let mut cus = vec![];
-        run_suites(&mut cus);
-        runs.push((cus, std::mem::take(&mut *TRACE.lock().unwrap())));
+        let counts = run_suites(&mut cus);
+        runs.push((cus, std::mem::take(&mut *TRACE.lock().unwrap()), counts));
     }
     RUST_RUN.store(false, Ordering::Relaxed);
     let (lean_t, rust_t) = (&runs[0].1, &runs[1].1);
@@ -1217,7 +1225,9 @@ pub fn run() {
         get(lc, "transfer (shape 0)"), get(lc, "transfer (cumulative limit)"));
     println!("[PASS] HookedXfer   | .so = {:>6} B | CUs = {:>5} (T22 TransferChecked + hook, all rules on, via Lean CPI)",
         load_so("hooked_transfer.so").len(), get(lc, "HookedTransfer CPI (all rules on)"));
-    println!("[PASS] HookLeanVsRust | {} transactions: identical outcomes, error codes & account bytes for Lean and #![no_std] Rust!", lean_t.len());
+    assert_eq!(runs[0].2, runs[1].2, "per-suite transaction counts differ");
+    let per: Vec<String> = runs[0].2.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    println!("[PASS] HookLeanVsRust | {} transactions ({}): identical outcomes, error codes & account bytes for Lean and #![no_std] Rust!", lean_t.len(), per.join(", "));
     println!("  TransferHook: LeanSVM = {:>6} B ({} / {} CU) | Rust = {:>6} B ({} / {} CU) | {:.2}x size",
         lean_so, get(lc, "execute (shape 0)"), get(lc, "execute (shape 1, all rules on)"),
         rust_so, get(rc, "execute (shape 0)"), get(rc, "execute (shape 1, all rules on)"), rust_so as f64 / lean_so as f64);
