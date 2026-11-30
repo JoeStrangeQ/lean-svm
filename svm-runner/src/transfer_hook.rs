@@ -22,6 +22,10 @@ use {
     std::{
         future::Future,
         pin::pin,
+        sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            Mutex,
+        },
         task::{Context, Poll, Waker},
     },
 };
@@ -48,11 +52,60 @@ const DEC: u8 = 6;
 // Small helpers
 // ---------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------
+// Lean-vs-Rust differential harness: every suite runs once per implementation with identical,
+// deterministic keys / addresses; every transaction outcome + resulting account state is traced.
+// ---------------------------------------------------------------------------------
+
+static KP_NEXT: AtomicU64 = AtomicU64::new(1);
+static ADDR_NEXT: AtomicU64 = AtomicU64::new(1);
+static RUST_RUN: AtomicBool = AtomicBool::new(false);
+static TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The hook binary under test (`Examples.TransferHook` or its `#![no_std]` Rust twin).
+fn hook_so() -> &'static str {
+    if RUST_RUN.load(Ordering::Relaxed) { "rust/rust_transfer_hook.so" } else { "transfer_hook.so" }
+}
+
+/// Deterministic, resettable unique addresses (identical across the Lean and Rust runs).
+fn uniq() -> Address {
+    let n = ADDR_NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut b = [0xA5u8; 32];
+    b[..8].copy_from_slice(&n.to_le_bytes());
+    Address::new_from_array(b)
+}
+
+/// Suite banners are printed once (on the Lean run).
+macro_rules! say { ($($t:tt)*) => { if !RUST_RUN.load(Ordering::Relaxed) { println!($($t)*); } }; }
+
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+
+/// Record one transaction: its input, its outcome, and the full state of every account it names.
+fn trace(svm: &LiteSVM, ixs: &[Instruction], res: &TxResult) {
+    use sha2::{Digest, Sha256};
+    let mut e = String::new();
+    for ix in ixs {
+        e += &format!("ix prog={} data={} accts=[", ix.program_id, hex(&ix.data));
+        for m in &ix.accounts { e += &format!("{}{}{} ", m.pubkey, if m.is_signer { "s" } else { "" }, if m.is_writable { "w" } else { "" }); }
+        e += "]\n";
+    }
+    e += &match res { Ok(_) => "=> Ok".to_string(), Err(x) => format!("=> {:?}", x.err) };
+    let mut seen = vec![];
+    for m in ixs.iter().flat_map(|ix| ix.accounts.iter()) {
+        if seen.contains(&m.pubkey) { continue; }
+        seen.push(m.pubkey);
+        if let Some(a) = svm.get_account(&m.pubkey) {
+            if a.executable { continue; }
+            let h = Sha256::digest(&a.data);
+            e += &format!("\n   {} owner={} lamports={} len={} data#{}", m.pubkey, a.owner, a.lamports, a.data.len(), hex(&h[..8]));
+        }
+    }
+    TRACE.lock().unwrap().push(e);
+}
+
 /// Deterministic keypairs (fixed CU numbers: PDA bump searches depend on the keys).
 fn kp() -> Keypair {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let n = KP_NEXT.fetch_add(1, Ordering::Relaxed);
     let mut secret = [0x4Cu8; 32];
     secret[..8].copy_from_slice(&n.to_le_bytes());
     Keypair::new_from_array(secret)
@@ -95,7 +148,9 @@ fn send(svm: &mut LiteSVM, payer: &Keypair, signers: &[&Keypair], ixs: &[Instruc
             all.push(s);
         }
     }
-    svm.send_transaction(Transaction::new(&all, msg, svm.latest_blockhash()))
+    let res = svm.send_transaction(Transaction::new(&all, msg, svm.latest_blockhash()));
+    trace(svm, ixs, &res);
+    res
 }
 
 fn err_text(res: TxResult, what: &str) -> String {
@@ -129,7 +184,7 @@ fn balance(svm: &LiteSVM, acc: &Address) -> u64 {
 enum MintExt { TransferFee, Metadata, PermanentDelegate, DefaultState }
 
 fn create_mint(svm: &mut LiteSVM, payer: &Keypair, auth: &Keypair, hook: Address, exts: &[MintExt]) -> Address {
-    let mint = Address::new_unique();
+    let mint = uniq();
     let mut types = vec![ExtensionType::TransferHook];
     for e in exts {
         types.push(match e {
@@ -171,7 +226,7 @@ fn create_mint(svm: &mut LiteSVM, payer: &Keypair, auth: &Keypair, hook: Address
 }
 
 fn create_token_account(svm: &mut LiteSVM, payer: &Keypair, mint: Address, owner: Address, immutable_owner: bool) -> Address {
-    let acc = Address::new_unique();
+    let acc = uniq();
     let mint_data = svm.get_account(&mint).unwrap().data;
     let mint_state = extension::StateWithExtensions::<Mint>::unpack(&mint_data).unwrap();
     let mut types = ExtensionType::get_required_init_account_extensions(&mint_state.get_extension_types().unwrap());
@@ -403,9 +458,9 @@ fn world(exts: &[MintExt], shape: u8, max: u64) -> World {
     let cfg_auth = kp();
     let alice = kp();
     let bob = kp();
-    let hook = Address::new_unique();
-    let caller = Address::new_unique();
-    svm.add_program(hook, &load_so("transfer_hook.so")).unwrap();
+    let hook = uniq();
+    let caller = uniq();
+    svm.add_program(hook, &load_so(hook_so())).unwrap();
     svm.add_program(caller, &load_so("hooked_transfer.so")).unwrap();
     for k in [&payer, &mint_auth, &cfg_auth, &alice, &bob] {
         svm.airdrop(&k.pubkey(), 10_000_000_000).unwrap();
@@ -458,7 +513,7 @@ const OFF: Cfg = Cfg { paused: false, s_mode: 0, r_mode: 0, limit: false, max: 1
 
 fn test_core(cus: &mut Vec<(&'static str, u64)>) {
     let mut w = world(&[], 0, 1_000);
-    let so_len = load_so("transfer_hook.so").len();
+    let so_len = load_so(hook_so()).len();
     // Validation list: byte-identical to the official encoder; rent-exempt; canonical PDAs.
     let list = w.svm.get_account(&w.p.validation).unwrap();
     assert_eq!(list.owner, w.hook);
@@ -548,7 +603,7 @@ fn test_core(cus: &mut Vec<(&'static str, u64)>) {
     let ix = init_ix(w.hook, mint2, &p2, ma.pubkey(), payer.pubkey(), 0, 0, 10, mallory.pubkey());
     err_text(send(&mut w.svm, &payer, &[&ma], &[ix]), "re-init");
     // A mint whose TransferHook points at another program is refused.
-    let other = create_mint(&mut w.svm, &payer, &ma, Address::new_unique(), &[]);
+    let other = create_mint(&mut w.svm, &payer, &ma, uniq(), &[]);
     let po = pdas(&other, &w.hook);
     let ix = init_ix(w.hook, other, &po, ma.pubkey(), payer.pubkey(), 0, 0, 10, mallory.pubkey());
     expect_custom(send(&mut w.svm, &payer, &[&ma], &[ix]), ERR_INCORRECT_ACCOUNT, "mint hooked to another program");
@@ -557,7 +612,7 @@ fn test_core(cus: &mut Vec<(&'static str, u64)>) {
     cus.push(("setConfig", m_set.compute_units_consumed));
     cus.push(("transfer (shape 0)", m_xfer.compute_units_consumed));
     let _ = so_len;
-    println!("[PASS] HookCore     | Official ExtraAccountMetaList bytes, canonical bumps, cap/pause, direct-call, init & authority guards verified!");
+    say!("[PASS] HookCore     | Official ExtraAccountMetaList bytes, canonical bumps, cap/pause, direct-call, init & authority guards verified!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -685,7 +740,7 @@ fn test_lists_and_update(cus: &mut Vec<(&'static str, u64)>) {
     expect_custom(send(&mut w.svm, &payer, &[&alice], &[caller_ix(1_001, &extras, SPL_TOKEN_2022_ID, true)]), ERR_DENIED, "CPI over cap");
     err_text(send(&mut w.svm, &payer, &[&alice], &[caller_ix(1, &extras[..2], SPL_TOKEN_2022_ID, true)]), "CPI missing extras");
     err_text(send(&mut w.svm, &payer, &[&alice], &[caller_ix(1, &extras, SPL_TOKEN_ID, true)]), "CPI classic token program");
-    let fake = Address::new_unique();
+    let fake = uniq();
     w.svm.add_program(fake, &load_so("noop.so")).unwrap();
     err_text(send(&mut w.svm, &payer, &[&alice], &[caller_ix(1, &extras, fake, true)]), "CPI noop token program");
     err_text(send(&mut w.svm, &payer, &[], &[caller_ix(1, &extras, SPL_TOKEN_2022_ID, false)]), "CPI unsigned");
@@ -702,7 +757,7 @@ fn test_lists_and_update(cus: &mut Vec<(&'static str, u64)>) {
     cus.push(("transfer (cumulative limit)", m_limit.compute_units_consumed));
     cus.push(("execute (shape 1, all rules on)", m_exec1.compute_units_consumed));
     cus.push(("HookedTransfer CPI (all rules on)", m_cpi.compute_units_consumed));
-    println!("[PASS] HookLists    | Allow/block lists x sender/receiver, cumulative send limit, Update grow+shrink+refund & Lean CPI verified!");
+    say!("[PASS] HookLists    | Allow/block lists x sender/receiver, cumulative send limit, Update grow+shrink+refund & Lean CPI verified!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -800,7 +855,7 @@ fn test_policy_fuzz() {
             denied += 1;
         }
     }
-    println!("[PASS] HookPolicyFz | seed={POLICY_SEED:#x} | {} Execute + {} real T22 transfers (allow={allowed}, deny={denied}) == Rust mirror of Lean `policy`!",
+    say!("[PASS] HookPolicyFz | seed={POLICY_SEED:#x} | {} Execute + {} real T22 transfers (allow={allowed}, deny={denied}) == Rust mirror of Lean `policy`!",
         POLICY_CASES, POLICY_REAL_TRANSFERS);
 }
 
@@ -819,7 +874,7 @@ fn forge(svm: &mut LiteSVM, ix: &Instruction, slot: usize, f: Forgery, twin: &In
     out.accounts[slot].is_signer = false;
     let key = ix.accounts[slot].pubkey;
     let orig = svm.get_account(&key);
-    let fresh = Address::new_unique();
+    let fresh = uniq();
     match f {
         Forgery::Duplicate => {
             let other = ix.accounts.iter().enumerate().find(|(j, m)| *j != slot && m.pubkey != key)?.1.pubkey;
@@ -887,7 +942,7 @@ fn test_account_substitution() {
     send(&mut w.svm, &payer, &[&auth2], &[set_config_ix(w.hook, p2.config, auth2.pubkey(), Cfg { s_mode: 1, r_mode: 2, limit: true, cap: 1_000_000, max: 1_000_000, paused: false }, auth2.pubkey())]).unwrap();
     let alice2 = create_token_account(&mut w.svm, &payer, mint2, w.alice.pubkey(), false);
     let bob2 = create_token_account(&mut w.svm, &payer, mint2, w.bob.pubkey(), false);
-    let attacker = Address::new_unique();
+    let attacker = uniq();
     w.svm.add_program(attacker, &load_so("noop.so")).unwrap();
     let mut total = 0usize;
 
@@ -911,7 +966,7 @@ fn test_account_substitution() {
     let sw2 = set_wallet_ix(w.hook, p2.config, mint2, w.alice.pubkey(), 1, auth2.pubkey(), payer.pubkey());
     // slot 4 (payer) is unused when the entry already exists
     substitution_suite("SetWallet(update)", &w.svm, &sw, &sw2, &[&auth], &payer, &[4], &[], attacker, &mut total);
-    let carol = Address::new_unique();
+    let carol = uniq();
     let swc = set_wallet_ix(w.hook, w.p.config, w.mint, carol, 1, auth.pubkey(), payer.pubkey());
     let swc2 = set_wallet_ix(w.hook, p2.config, mint2, carol, 1, auth2.pubkey(), payer.pubkey());
     substitution_suite("SetWallet(create)", &w.svm, &swc, &swc2, &[&auth], &payer, &[], &[], attacker, &mut total);
@@ -928,7 +983,7 @@ fn test_account_substitution() {
     let in3 = init_ix(w.hook, mint3, &pdas(&mint3, &w.hook), ma.pubkey(), payer.pubkey(), 1, 0, 7, auth.pubkey());
     let in4 = init_ix(w.hook, mint4, &pdas(&mint4, &w.hook), ma.pubkey(), payer.pubkey(), 1, 0, 7, auth.pubkey());
     substitution_suite("Initialize", &w.svm, &in3, &in4, &[&ma], &payer, &[], &[], attacker, &mut total);
-    println!("[PASS] HookSubst    | {total} forged accounts (wrong owner/size/mint, duplicate, attacker look-alike) x every slot of 6 instructions rejected!");
+    say!("[PASS] HookSubst    | {total} forged accounts (wrong owner/size/mint, duplicate, attacker look-alike) x every slot of 6 instructions rejected!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -1016,7 +1071,7 @@ fn test_tlv_fuzz() {
         }
         mint_cases += 1;
     }
-    println!("[PASS] HookTLVFuzz  | seed={TLV_SEED:#x} | {TLV_CASES} token-account + {mint_cases} mint TLV mutations (accepted={ok} well-formed, rejected={rejected}), 0 VM aborts!");
+    say!("[PASS] HookTLVFuzz  | seed={TLV_SEED:#x} | {TLV_CASES} token-account + {mint_cases} mint TLV mutations (accepted={ok} well-formed, rejected={rejected}), 0 VM aborts!");
 }
 
 // ---------------------------------------------------------------------------------
@@ -1070,7 +1125,7 @@ fn test_real_world() {
 
         // 2-of-3 multisig owner.
         let (k1, k2, k3) = (kp(), kp(), kp());
-        let ms = Address::new_unique();
+        let ms = uniq();
         w.svm.set_account(ms, Account { lamports: 10_000_000, data: vec![0; 355], owner: SPL_TOKEN_2022_ID, ..Default::default() }).unwrap();
         let ix = t22::initialize_multisig2(&SPL_TOKEN_2022_ID, &ms, &[&k1.pubkey(), &k2.pubkey(), &k3.pubkey()], 2).unwrap();
         send(&mut w.svm, &payer, &[], &[ix]).unwrap();
@@ -1122,24 +1177,52 @@ fn test_real_world() {
         let ix = execute_ix(w.hook, a2, mint2, b2, alice.pubkey(), w.p.validation, p2.config, None, 1);
         expect_custom(send(&mut w.svm, &payer, &[], &[ix]), ERR_INCORRECT_ACCOUNT, "foreign validation");
     }
-    println!("[PASS] HookShapes   | TransferFee, Metadata, PermanentDelegate, DefaultState, ImmutableOwner, delegate, 2-of-3 multisig, self-transfer, 2-mint isolation & frozen config verified!");
+    say!("[PASS] HookShapes   | TransferFee, Metadata, PermanentDelegate, DefaultState, ImmutableOwner, delegate, 2-of-3 multisig, self-transfer, 2-mint isolation & frozen config verified!");
 }
 
-pub fn run() {
-    let mut cus = vec![];
-    test_core(&mut cus);
-    test_lists_and_update(&mut cus);
+fn run_suites(cus: &mut Vec<(&'static str, u64)>) {
+    test_core(cus);
+    test_lists_and_update(cus);
     test_policy_fuzz();
     test_account_substitution();
     test_tlv_fuzz();
     test_real_world();
-    let get = |k: &str| cus.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+}
+
+/// Run every hook suite against `Examples.TransferHook` and again against its `#![no_std]` Rust
+/// twin; both runs must produce the identical trace (outcomes, error codes, account bytes).
+pub fn run() {
+    let mut runs = vec![];
+    for rust in [false, true] {
+        RUST_RUN.store(rust, Ordering::Relaxed);
+        KP_NEXT.store(1, Ordering::Relaxed);
+        ADDR_NEXT.store(1, Ordering::Relaxed);
+        TRACE.lock().unwrap().clear();
+        let mut cus = vec![];
+        run_suites(&mut cus);
+        runs.push((cus, std::mem::take(&mut *TRACE.lock().unwrap())));
+    }
+    RUST_RUN.store(false, Ordering::Relaxed);
+    let (lean_t, rust_t) = (&runs[0].1, &runs[1].1);
+    for (i, (l, r)) in lean_t.iter().zip(rust_t.iter()).enumerate() {
+        assert_eq!(l, r, "Lean/Rust divergence at transaction #{i}\n--- Lean ---\n{l}\n--- Rust ---\n{r}");
+    }
+    assert_eq!(lean_t.len(), rust_t.len(), "Lean/Rust trace lengths differ");
+    let (lc, rc) = (&runs[0].0, &runs[1].0);
+    let get = |c: &Vec<(&str, u64)>, k: &str| c.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+    let (lean_so, rust_so) = (load_so("transfer_hook.so").len(), load_so("rust/rust_transfer_hook.so").len());
     println!("[PASS] TransferHook | .so = {:>6} B | CUs: init={}, update={}/{}, setConfig={}, setWallet={}, execute={}/{} (T22 transfer incl. hook: {}/{})",
-        load_so("transfer_hook.so").len(), get("init"), get("update 0->1 (grow)"), get("update 1->0 (shrink)"),
-        get("setConfig"), get("setWallet (create)"), get("execute (shape 0)"), get("execute (shape 1, all rules on)"),
-        get("transfer (shape 0)"), get("transfer (cumulative limit)"));
+        lean_so, get(lc, "init"), get(lc, "update 0->1 (grow)"), get(lc, "update 1->0 (shrink)"),
+        get(lc, "setConfig"), get(lc, "setWallet (create)"), get(lc, "execute (shape 0)"), get(lc, "execute (shape 1, all rules on)"),
+        get(lc, "transfer (shape 0)"), get(lc, "transfer (cumulative limit)"));
     println!("[PASS] HookedXfer   | .so = {:>6} B | CUs = {:>5} (T22 TransferChecked + hook, all rules on, via Lean CPI)",
-        load_so("hooked_transfer.so").len(), get("HookedTransfer CPI (all rules on)"));
-    let line: Vec<String> = cus.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    println!("       HookCUs      | {}", line.join(", "));
+        load_so("hooked_transfer.so").len(), get(lc, "HookedTransfer CPI (all rules on)"));
+    println!("[PASS] HookLeanVsRust | {} transactions: identical outcomes, error codes & account bytes for Lean and #![no_std] Rust!", lean_t.len());
+    println!("  TransferHook: LeanSVM = {:>6} B ({} / {} CU) | Rust = {:>6} B ({} / {} CU) | {:.2}x size",
+        lean_so, get(lc, "execute (shape 0)"), get(lc, "execute (shape 1, all rules on)"),
+        rust_so, get(rc, "execute (shape 0)"), get(rc, "execute (shape 1, all rules on)"), rust_so as f64 / lean_so as f64);
+    for (name, c) in [("Lean", lc), ("Rust", rc)] {
+        let line: Vec<String> = c.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        println!("       HookCUs {name} | {}", line.join(", "));
+    }
 }

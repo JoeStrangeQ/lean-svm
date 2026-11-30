@@ -40,7 +40,7 @@ echo "=== 3. Compile hand-rolled #![no_std] Rust baselines (if Solana platform-t
 SOLANA_TOOLS="${SOLANA_TOOLS:-$HOME/.cache/solana/v1.58/platform-tools}"
 if [ -x "$SOLANA_TOOLS/rust/bin/rustc" ]; then
   mkdir -p build/rust
-  for name in noop counter vault dutch_auction; do
+  for name in noop counter vault dutch_auction transfer_hook; do
     dir="benchmarks/rust-${name//_/-}"
     "$SOLANA_TOOLS/rust/bin/rustc" \
       --crate-type cdylib --target sbpf-solana-solana \
