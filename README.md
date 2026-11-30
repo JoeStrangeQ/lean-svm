@@ -16,12 +16,15 @@ Write Solana on-chain programs in Lean 4, prove critical invariants (lamport con
 
 All Rust baselines are zero-dependency `#![no_std]` raw-pointer programs (leaner than Anchor and Pinocchio), compiled with Solana platform-tools `v1.58`, and executed on identical transactions in `litesvm`.
 
+*† `TransferHook` row: `execute` alone (list shape 0 / shape 1 with every rule on). Its Rust twin ([`benchmarks/rust-transfer-hook`](benchmarks/rust-transfer-hook/src/lib.rs)) was compiled with platform-tools `v1.57` (`v1.58` unavailable on the measuring machine) and is differential-tested against the Lean build on **6,102** identical transactions (identical outcomes, error codes, and account bytes).*
+
 | Program | LeanSVM `.so` | Rust `-O3` `.so` | Size Advantage | LeanSVM CUs | Rust `-O3` CUs | Heap |
 |---|---:|---:|---:|---:|---:|---:|
 | **Noop** | **352 B** | 1,136 B | **3.23× smaller** | **2 CU** | 2 CU | 0 B |
 | **Counter** (init / inc / add, owner+size hardened) | **1,256 B** | 1,696 B | **1.35× smaller** | **45 / 50 / 52 CU** | 27 / 32 / 37 CU | 0 B |
 | **Vault** (3 accs + owner+alias+32B eq + `sol_log_`) | **1,952 B** | 2,304 B | **1.18× smaller** | **195 CU** | 177 CU | 0 B |
 | **DutchAuction** (Token-2022 NFT + Clock + CPI + pinned IDs) | **7,832 B** | 12,984 B | **1.66× smaller** | **3,367 / 4,743 CU** | 3,167 / 4,806 CU | 0 B |
+| **TransferHook** (Token-2022 hook: 5 ixs, PDAs, lists, rent, CPI)† | **16,416 B** | 16,592 B | **1.01× smaller** | **812 / 1,092 CU** | 687 / 986 CU | 0 B |
 
 ### Full Formally Verified DeFi & NFT Protocol Suite (SPL Token + SPL Token-2022 on LiteSVM)
 
@@ -35,10 +38,10 @@ All Rust baselines are zero-dependency `#![no_std]` raw-pointer programs (leaner
 | [`Examples.Lending`](Examples/Lending.lean) (SPL + Token-2022) | 1,414 | 11,312 B | 384 B | 0 B | **11,648 B** | init 463, dep 1,812, bor 3,569, liq 5,084, rep 3,443 | `lending_repay_monotone`, `lending_healthy_cannot_be_liquidated`, `lending_initObligation_zero_inits_dirty_mem` |
 | [`Examples.DutchAuction`](Examples/DutchAuction.lean) (Token-2022 NFT) | 937 | 7,496 B | 384 B | 0 B | **7,832 B** | create 3,367, buyNow 4,743 | `dutchPrice_bounded`, `dutchPrice_monotone` |
 | [`Examples.BondingCurve`](Examples/BondingCurve.lean) (Token-2022 Mint/Burn) | 991 | 7,928 B | 304 B | 0 B | **8,264 B** | init 227, buy 5,032, sell 3,837 | `curve_buy_preserves_k`, `curve_sell_bounded_by_reserve` |
-| [`Examples.TransferHook`](Examples/TransferHook.lean) (Token-2022 Transfer Hook) | 2,010 | 16,080 B | 488 B | 0 B | **16,416 B** | init 14,137, update 2,062 / 829, setConfig 182, setWallet 5,682, execute 812 / 1,092 | `policy_paused_denies`, `policy_over_cap_denies`, `policy_limit_bounded`, `applyPolicy_ok_allows`, `writeValidationList_shape1_exact`, `writeConfig_zero_inits_dirty_mem` |
-| [`Examples.HookedTransfer`](Examples/HookedTransfer.lean) (Hooked Token-2022 CPI) | 389 | 3,112 B | 976 B | 0 B | **3,448 B** | 27,027 (incl. Token-2022 + hook) | `LeanSVM.TransferHook` (`tokenTransferCheckedWithExtras`) |
+| [`Examples.TransferHook`](Examples/TransferHook.lean) (Token-2022 Transfer Hook) | 2,010 | 16,080 B | 488 B | 0 B | **16,416 B** | init 15,637, update 2,062 / 829, setConfig 182, setWallet 5,682, execute 812 / 1,092 | `policy_paused_denies`, `policy_over_cap_denies`, `policy_limit_bounded`, `applyPolicy_ok_allows`, `writeValidationList_shape1_exact`, `writeConfig_zero_inits_dirty_mem` |
+| [`Examples.HookedTransfer`](Examples/HookedTransfer.lean) (Hooked Token-2022 CPI) | 389 | 3,112 B | 976 B | 0 B | **3,448 B** | 24,027 (incl. Token-2022 + hook) | `LeanSVM.TransferHook` (`tokenTransferCheckedWithExtras`) |
 
-*(Note: For CPI programs, ~1,200–4,200 CUs of the transaction total come from the SPL Token / Token-2022 / System Program CPI executions themselves; LeanSVM program compute overhead is typically only ~100–400 CUs. `TransferHook` `execute` is the hook alone (list shape 0 / shape 1 with every rule on); a full Token-2022 `TransferChecked` through the hook costs **21,073 / 25,251 CU**, almost all of it Token-2022's own extra-account PDA resolution.)*
+*(Note: For CPI programs, ~1,200–4,200 CUs of the transaction total come from the SPL Token / Token-2022 / System Program CPI executions themselves; LeanSVM program compute overhead is typically only ~100–400 CUs. `TransferHook` `execute` is the hook alone (list shape 0 / shape 1 with every rule on); a full Token-2022 `TransferChecked` through the hook costs **13,573 / 22,251 CU**, almost all of it Token-2022's own extra-account PDA resolution.)*
 
 ---
 
@@ -146,6 +149,7 @@ A complete, general-purpose **SPL Token-2022 transfer hook** written in Lean 4 �
 - **Swappable Pure Policy:** pause, per-transfer cap, sender / receiver **allowlists & blocklists** (per-wallet entry PDAs resolved by Token-2022 through `AccountData` seeds on the token accounts' owner field — no size limit), and a **per-wallet cumulative send limit** kept in writable hook state: **`policy_paused_denies`**, **`policy_over_cap_denies`**, **`policy_sender_allowlist`**, **`policy_sender_blocklist`**, **`policy_receiver_allowlist`**, **`policy_receiver_blocklist`**, **`policy_limit_bounded`** (allowed ⇒ `sent + amount ≤ walletCap` over ℕ, so the write-back never wraps), **`policy_allows_iff`**, **`policy_off_ignores_lists`**, and the handler-tail theorems **`applyPolicy_ok_allows`** / **`applyPolicy_denied`** (`Execute`'s final step returns `ok` only when `policy = true`; a denial writes nothing).
 - **Canonical PDAs & Live Rent (new intrinsics):** `InitializeExtraAccountMetaList` derives **canonical** bumps on-chain with `sol_try_find_program_address` (no caller-supplied bumps), creates PDAs pre-funding-immune, and sizes rent from `sol_get_rent_sysvar` (**`rentExemptMinimum_spec`**, **`rentExemptMinimumOf_pre_simd0194`**); `Execute` re-binds the validation PDA with one `sol_sha256` against the stored canonical bump — **812 CU vs 2,135 CU** with `sol_create_program_address`.
 - **Full Interface Coverage:** `UpdateExtraAccountMetaList` grows / shrinks the validation account in place (`resizeAccount`, rent top-up / refund) between the 1-meta and 3-meta shapes; **`writeConfig_zero_inits_dirty_mem`** proves config init leaves no dirty byte behind.
+- **Lean vs. Hand-Rolled Rust Differential:** an independently written `#![no_std]` Rust twin ([`benchmarks/rust-transfer-hook`](benchmarks/rust-transfer-hook/src/lib.rs), same instructions, layouts, error codes and policy) runs every hook scenario and fuzz case below on identical inputs — **6,102 transactions, 0 divergences** in success/failure, error code, or resulting account bytes.
 - **Adversarial Testing:** 3,000 forced-flag `Execute` + 300 real transfers differential-tested against a Rust mirror of `policy` (fixed seed), **127** forged-account substitutions across every slot of all 6 instruction shapes, 2,500 malformed-TLV mutations with **0 VM aborts** (it found and fixed a zero-length-extension over-read), plus TransferFee (`transfer_checked_with_fee`), Metadata, PermanentDelegate, DefaultAccountState, ImmutableOwner, delegate, 2-of-3 multisig, self-transfer (Token-2022 skips the hook), two-mint isolation, and frozen (all-zero authority) configs.
 
 ---
