@@ -275,6 +275,13 @@ structure SvmState where
   /-- Ed25519 on-curve oracle for PDA derivation (`sol_create_program_address` /
       `sol_try_find_program_address`). Curve arithmetic is not modeled; default: never on curve. -/
   isOnCurve : List UInt8 → Bool := fun _ => false
+  /-- Mock Rent sysvar `lamports_per_byte` (used by `sysGetRent` in pure Lean proofs;
+      SIMD-0194 default `6960`). -/
+  rentLamportsPerByte    : UInt64 := 6960
+  /-- Mock Rent sysvar `exemption_threshold` (raw IEEE-754 `f64` bits; SIMD-0194 default `1.0`). -/
+  rentExemptionThreshold : UInt64 := 0x3FF0000000000000
+  /-- Mock Rent sysvar `burn_percent`. -/
+  rentBurnPercent         : UInt8 := 50
 
 namespace SvmState
 
@@ -1023,6 +1030,33 @@ theorem sysTryFindProgramAddress_canonical (seedsPtr seedsLen progIdPtr outPtr b
     simp only [hb, hoff, Bool.false_eq_true, ↓reduceIte]
   rw [this]
 
+/-! ### Rent Sysvar Syscall Intrinsic -/
+
+/-- Read the Solana Rent sysvar (`lamports_per_byte:u64`, `exemption_threshold:f64`,
+    `burn_percent:u8`; 24-byte buffer incl. padding) into `outPtr` via `sol_get_rent_sysvar`.
+    Returns error code `1` without mutating memory when `outPtr == 0`.
+    On Agave 4.x `outPtr` must be stack memory: a direct-mapped account data pointer aborts the
+    program with `Invalid pointer` (verified in LiteSVM). -/
+@[noinline] def sysGetRent (outPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
+  if outPtr == 0 then .ok 1 s
+  else
+    let s1 := s.writeU64 outPtr s.rentLamportsPerByte
+    let s2 := s1.writeU64 (outPtr + 8) s.rentExemptionThreshold
+    .ok 0 (s2.writeU8 (outPtr + 16) s.rentBurnPercent)
+
+/-- **THEOREM (`sysGetRent_spec` — Null-Pointer Safety & Exact Field Writes)**:
+    1. `sysGetRent 0 s = .ok 1 s`.
+    2. For `outPtr ≠ 0`, `sysGetRent` returns `.ok 0 s'` with all three `Rent` fields written
+       at offsets `0`, `8`, `16`. -/
+theorem sysGetRent_spec (outPtr : UInt64) (s : SvmState) :
+    (outPtr = 0 → sysGetRent outPtr s = .ok 1 s) ∧
+    (outPtr ≠ 0 → sysGetRent outPtr s =
+      .ok 0 (((s.writeU64 outPtr s.rentLamportsPerByte).writeU64 (outPtr + 8)
+        s.rentExemptionThreshold).writeU8 (outPtr + 16) s.rentBurnPercent)) := by
+  constructor
+  · intro h; subst h; simp [sysGetRent]
+  · intro h; simp [sysGetRent, beq_false_of_ne h]
+
 /-! ### Ergonomic `SolanaM` Wrappers -/
 
 @[inline] def loadU8  (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt8  := rawLoadU8  (ptr + off)
@@ -1047,5 +1081,6 @@ theorem sysTryFindProgramAddress_canonical (seedsPtr seedsLen progIdPtr outPtr b
   sysCreateProgramAddress seedsPtr seedsLen progIdPtr outPtr
 @[inline] def tryFindProgramAddress (seedsPtr seedsLen progIdPtr outPtr bumpPtr : UInt64) : SolanaM UInt64 :=
   sysTryFindProgramAddress seedsPtr seedsLen progIdPtr outPtr bumpPtr
+@[inline] def getRent (outPtr : UInt64) : SolanaM UInt64 := sysGetRent outPtr
 
 end LeanSVM

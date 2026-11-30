@@ -3,6 +3,7 @@
   End-to-end LiteSVM regression for the PDA syscall intrinsics:
   1. `sol_try_find_program_address` (canonical bump search, 2 seeds)
   2. `sol_create_program_address` (re-derivation from 3 seeds incl. the found bump byte)
+  3. `sol_get_rent_sysvar` + `LeanSVM.PdaCPI.getRentExemptMinimum` (live rent-exempt minimum)
 
   Instruction data: `[key:Pubkey]` (32 bytes, used as seed 2)
 
@@ -11,6 +12,10 @@
        - `[0..32]`  : `create_program_address(["pda", key, [bump]], program_id)`
        - `[32..64]` : `try_find_program_address(["pda", key], program_id).0`
        - `[64]`     : canonical bump
+       - `[72..80]` : `Rent.lamports_per_byte_year`
+       - `[80..88]` : `Rent.exemption_threshold` (raw `f64` bits)
+       - `[88]`     : `Rent.burn_percent`
+       - `[96..104]`: rent-exempt minimum for a 165-byte account
 -/
 import LeanSVM
 
@@ -41,5 +46,14 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   -- 2. re-derive with ["pda", key, [bump]]
   let rcCreate ← createProgramAddress seeds 3 progId d
   SolanaM.require (rcCreate == 0) Err.invalidSeeds
+  -- 3. Rent sysvar into a stack buffer (copied out), then the derived minimum
+  let rent ← stackAlloc 24
+  let rcRent ← getRent rent
+  SolanaM.require (rcRent == 0) Err.unsupportedSysvar
+  storeU64 d 72 (← loadU64 rent 0)
+  storeU64 d 80 (← loadU64 rent 8)
+  storeU8  d 88 (← loadU8 rent 16)
+  let minBal ← LeanSVM.PdaCPI.getRentExemptMinimum 165
+  storeU64 d 96 minBal
 
 end Examples.SyscallRegression

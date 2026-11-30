@@ -80,18 +80,56 @@ abbrev SIGNER3_SIZE : UInt64 := 64
   systemAllocateWithSeeds sysProg pdaAcc space signersPtr
   systemAssignWithSeeds sysProg pdaAcc ownerKeyPtr signersPtr
 
-/-- Rent-exempt minimum balance under the default `Rent` sysvar
-    (`3480` lamports per byte-year, `2` years, `128` bytes of account overhead). -/
-def rentExemptMinimum (space : UInt64) : UInt64 :=
-  (128 + space) * 6960
+/-- Rent-exempt minimum `((128 + space) * lamportsPerByte) <<< thresholdLog2` for an
+    exemption threshold of exactly `2 ^ thresholdLog2` years (pure model of
+    `Rent::minimum_balance`; exact because multiplying by a power of two is exact in `f64`). -/
+def rentExemptMinimumOf (lamportsPerByte thresholdLog2 space : UInt64) : UInt64 :=
+  ((128 + space) * lamportsPerByte) <<< thresholdLog2
 
+/-- SIMD-0194 default `Rent` (`6960` lamports per byte, threshold `1.0`). -/
+def rentExemptMinimum (space : UInt64) : UInt64 :=
+  rentExemptMinimumOf 6960 0 space
+
+/-- Largest account size `getRentExemptMinimum` accepts (Solana `MAX_PERMITTED_DATA_LENGTH`). -/
+abbrev MAX_ACCOUNT_SPACE : UInt64 := 10485760
+
+/-- Read the live Rent sysvar via `sol_get_rent_sysvar` and return the rent-exempt minimum for
+    `space` bytes. Supports thresholds that are exact powers of two `2^k`, `0 ≤ k ≤ 7` (every
+    cluster value to date); anything else fails with `unsupportedSysvar` rather than guessing.
+    Overflow-free: `space ≤ 10 MiB` and `lamports_per_byte < 2^32` keep the result `< 2^63`. -/
+@[noinline] def getRentExemptMinimum (space : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (space <= MAX_ACCOUNT_SPACE) Err.invalidArgument
+  let buf ← stackAlloc 24
+  let rc ← getRent buf
+  SolanaM.require (rc == 0) Err.unsupportedSysvar
+  let lpby ← loadU64 buf 0
+  let thr  ← loadU64 buf 8
+  SolanaM.require (lpby < 0x100000000) Err.unsupportedSysvar
+  -- f64 2^k: zero sign + zero fraction, biased exponent 1023 + k
+  SolanaM.require ((thr &&& 0x800FFFFFFFFFFFFF) == 0) Err.unsupportedSysvar
+  let exp := thr >>> 52
+  SolanaM.require (exp >= 1023 && exp <= 1030) Err.unsupportedSysvar
+  return rentExemptMinimumOf lpby (exp - 1023) space
+
+/-- **THEOREM (`rentExemptMinimum_spec`)**: the SIMD-0194 default is exactly
+    `(128 + space) * 6960`, with no wraparound for any account up to 1 GB. -/
 theorem rentExemptMinimum_spec (space : UInt64) (h : space.toNat ≤ 1_000_000_000) :
-    (rentExemptMinimum space).toNat = (128 + space.toNat) * 3480 * 2 := by
-  unfold rentExemptMinimum
+    (rentExemptMinimum space).toNat = (128 + space.toNat) * 6960 := by
+  unfold rentExemptMinimum rentExemptMinimumOf
+  have hsh : ∀ x : UInt64, x <<< (0 : UInt64) = x := by intro x; bv_decide
+  rw [hsh]
   have h128 : (128 : UInt64).toNat = 128 := rfl
   have h6960 : (6960 : UInt64).toNat = 6960 := rfl
   rw [UInt64.toNat_mul, UInt64.toNat_add, h128, h6960]
-  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-  omega
+  have e1 : (128 + space.toNat) % 2 ^ 64 = 128 + space.toNat := Nat.mod_eq_of_lt (by omega)
+  rw [e1]
+  exact Nat.mod_eq_of_lt (by omega)
+
+/-- **THEOREM (`rentExemptMinimumOf_pre_simd0194`)**: the pre-SIMD-0194 rent
+    (`3480` lamports per byte-year, threshold `2.0 = 2^1`) gives the same minimum. -/
+theorem rentExemptMinimumOf_pre_simd0194 (space : UInt64) :
+    rentExemptMinimumOf 3480 1 space = rentExemptMinimum space := by
+  unfold rentExemptMinimum rentExemptMinimumOf
+  bv_decide
 
 end LeanSVM.PdaCPI
