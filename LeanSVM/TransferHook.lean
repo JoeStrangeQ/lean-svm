@@ -17,7 +17,8 @@
   - Token-2022 TLV extension lookup and the `TransferHookAccount.transferring` check, which Token-2022
     sets on source and destination only for the duration of its CPI into the hook. Requiring it is what
     stops anyone from invoking `Execute` directly.
-  - PDA address check via `sol_sha256` (no `create_program_address` syscall needed).
+  - PDA address check via `sol_sha256` against a stored canonical bump (cheaper than
+    `sol_create_program_address`'s fixed 1,500 CU for accounts already owned by the program).
   - `tokenTransferCheckedWithExtras`: Token-2022 `TransferChecked` CPI that forwards up to 8 extra
     accounts (hook program, validation PDA, resolved extras) so a Lean program can move a hooked token.
 -/
@@ -136,9 +137,10 @@ end Token2022
   let w3 ← loadU64 k 24
   return w0 == TOKEN_2022_W0 && w1 == TOKEN_2022_W1 && w2 == TOKEN_2022_W2 && w3 == TOKEN_2022_W3
 
-/-- Walk the TLV area `[off, dlen)` of account data `data` for extension `extType`.
-    Returns the data offset of the extension value, or `0` when absent or malformed. -/
-def findExtLoop (data off dlen : UInt64) (extType : UInt16) (fuel : UInt64) : SolanaM UInt64 := do
+/-- Walk the TLV area `[off, dlen)` of account data `data` for extension `extType` whose value is
+    at least `minLen` bytes. Returns the data offset of the value, or `0` when absent, too short,
+    or malformed (entry running past `dlen`, more than `fuel` entries). -/
+def findExtLoop (data off dlen : UInt64) (extType : UInt16) (minLen fuel : UInt64) : SolanaM UInt64 := do
   if h : fuel == 0 then return 0
   else
     if off + 4 > dlen then return 0
@@ -146,9 +148,9 @@ def findExtLoop (data off dlen : UInt64) (extType : UInt16) (fuel : UInt64) : So
     let l ← loadU16 data (off + 2)
     let next := off + 4 + l.toUInt64
     if next > dlen then return 0
-    if t == extType then return off + 4
+    if t == extType then return (if l.toUInt64 >= minLen then off + 4 else 0)
     if t == 0 then return 0
-    findExtLoop data next dlen extType (fuel - 1)
+    findExtLoop data next dlen extType minLen (fuel - 1)
 termination_by fuel.toNat
 decreasing_by
   have hne : fuel.toNat ≠ 0 := by
@@ -160,15 +162,15 @@ decreasing_by
   rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
   omega
 
-/-- Data offset of extension `extType` in Token-2022 account `acc` of kind `accountType`
-    (`1` mint, `2` token account), or `0` when the account has no such extension. -/
-@[noinline] def findExtension (acc : AccountView) (extType : UInt16) (accountType : UInt8) :
+/-- Data offset of extension `extType` (value `≥ minLen` bytes) in Token-2022 account `acc` of kind
+    `accountType` (`1` mint, `2` token account), or `0` when the account has no such extension. -/
+@[noinline] def findExtension (acc : AccountView) (extType : UInt16) (accountType : UInt8) (minLen : UInt64) :
     SolanaM UInt64 := do
   let dlen ← AccountView.dataLen acc
   if dlen <= Token2022.tlvStart then return 0
   let kind ← AccountView.readDataU8 acc Token2022.accountTypeOffset
   if kind != accountType then return 0
-  findExtLoop (AccountView.dataPtr acc) Token2022.tlvStart dlen extType Token2022.maxExtensions
+  findExtLoop (AccountView.dataPtr acc) Token2022.tlvStart dlen extType minLen Token2022.maxExtensions
 
 /-- Require Token-2022 token account `tokenAcc` to be mid-transfer
     (`TransferHookAccount.transferring != 0`). Token-2022 sets the flag on source and destination
@@ -176,7 +178,7 @@ decreasing_by
     fails with `ProgramCalledOutsideOfTransfer`. The caller must already have pinned the owner to
     Token-2022. -/
 @[noinline] def requireTransferring (tokenAcc : AccountView) : SolanaM Unit := do
-  let off ← findExtension tokenAcc Token2022.extTransferHookAccount Token2022.accountTypeAccount
+  let off ← findExtension tokenAcc Token2022.extTransferHookAccount Token2022.accountTypeAccount 1
   SolanaM.require (off != 0) HookErr.programCalledOutsideOfTransfer
   let flag ← AccountView.readDataU8 tokenAcc off
   SolanaM.require (flag != 0) HookErr.programCalledOutsideOfTransfer
@@ -192,7 +194,7 @@ decreasing_by
     `progId` as the hook program. -/
 @[noinline] def requireHookedMint (mint : AccountView) (progId : Ptr) : SolanaM Unit := do
   SolanaM.require (← isToken2022 (AccountView.ownerPtr mint)) HookErr.incorrectAccount
-  let off ← findExtension mint Token2022.extTransferHook Token2022.accountTypeMint
+  let off ← findExtension mint Token2022.extTransferHook Token2022.accountTypeMint 64
   SolanaM.require (off != 0) HookErr.incorrectAccount
   SolanaM.require ((← AccountView.readDataU8 mint Token2022.mintInitializedOffset) == 1)
     Err.uninitializedAccount
@@ -275,6 +277,20 @@ def metaListSize (n : Nat) : Nat := 16 + 35 * n
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr list) progId) HookErr.incorrectAccount
   SolanaM.require ((← AccountView.dataLen list) == size) HookErr.incorrectAccount
   SolanaM.require ((← AccountView.readDataU64 list 0) == EXECUTE_DISC) HookErr.incorrectAccount
+
+/-- Require `list` to be this program's validation account holding a well-formed `Execute`
+    list (`len == 4 + 35 * count`, `dataLen == 16 + 35 * count`) and return `count`. -/
+@[noinline] def checkMetaListCount (list : AccountView) (progId : Ptr) : SolanaM UInt64 := do
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr list) progId) HookErr.incorrectAccount
+  let dlen ← AccountView.dataLen list
+  SolanaM.require (dlen >= META_LIST_HEADER_LEN) HookErr.incorrectAccount
+  SolanaM.require ((← AccountView.readDataU64 list 0) == EXECUTE_DISC) HookErr.incorrectAccount
+  let count := (← AccountView.readDataU32 list 12).toUInt64
+  SolanaM.require (count <= 64) HookErr.incorrectAccount
+  SolanaM.require ((← AccountView.readDataU32 list 8).toUInt64 == 4 + EXTRA_META_LEN * count)
+    HookErr.incorrectAccount
+  SolanaM.require (dlen == META_LIST_HEADER_LEN + EXTRA_META_LEN * count) HookErr.incorrectAccount
+  return count
 
 /-! ### PDA address check via `sol_sha256` -/
 
@@ -474,6 +490,7 @@ theorem encodeMetaList_length (entries : List (List UInt8)) (h : ∀ e ∈ entri
   simp [this]
 
 theorem metaListSize_one : metaListSize 1 = 51 := by decide
+theorem metaListSize_three : metaListSize 3 = 121 := by decide
 
 /-- The validation list Token-2022 must resolve for a per-mint `["config", mint]` PDA. -/
 theorem config_seed_pack :

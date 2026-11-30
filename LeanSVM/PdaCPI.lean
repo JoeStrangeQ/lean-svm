@@ -1,14 +1,19 @@
 /-
   LeanSVM.PdaCPI
-  System Program CPIs signed by a caller-built `SolSignerSeedsC` array, for PDAs whose seeds
-  do not fit the fixed `[tag(4B), keySeed(32B), bump(1B)]` shape of `LeanSVM.CPI`.
+  Program Derived Address toolkit for PDAs whose seeds do not fit the fixed
+  `[tag(4B), keySeed(32B), bump(1B)]` shape of `LeanSVM.CPI`:
 
-  `sol_invoke_signed_c` itself re-derives the PDA from the given seeds and fails unless it
-  matches the signing account, so a caller-supplied bump cannot forge a signature.
-
-  Seed buffer layout written by `writeSigner3` (64 bytes):
-    [0..48)  3 × `SolSignerSeedC` `{addr, len}` : `[literal, key(32B), bump(1B)]`
-    [48..64) 1 × `SolSignerSeedsC` `{seeds_addr, 3}`
+  - **Seed arrays:** `n` 16-byte `SolSignerSeedC` `{addr, len}` descriptors, shared by
+    `sol_try_find_program_address` (first `n` seeds), `sol_create_program_address` and
+    `sol_invoke_signed_c` (the same `n` seeds plus the 1-byte bump as seed `n`).
+  - **Canonical derivation:** `findPda` (`sol_try_find_program_address`) and `requirePda`
+    (`sol_create_program_address` with a stored bump).
+  - **Pre-funding-safe creation:** `createPdaAccount` = `Transfer` top-up + PDA-signed
+    `Allocate` + PDA-signed `Assign` (never `CreateAccount`, which a 1-lamport donation bricks).
+  - **Live rent:** `getRentExemptMinimum` via `sol_get_rent_sysvar`, with the pure
+    `rentExemptMinimumOf` model and kernel-checked defaults.
+  - **In-place realloc:** `resizeAccount` (ABI v1 `data_len` rewrite, zero-filled growth,
+    `MAX_PERMITTED_DATA_INCREASE` bound).
 -/
 import LeanSVM.Types
 import LeanSVM.Runtime
@@ -19,21 +24,31 @@ namespace LeanSVM.PdaCPI
 
 open LeanSVM.CPI
 
-/-- Size of the buffer `writeSigner3` fills. -/
-abbrev SIGNER3_SIZE : UInt64 := 64
+/-! ### Seed Arrays -/
 
-/-- Fill `sbuf` with a 3-seed signer `[literal(litLen B), key(32B), bump(1B)]` and return the
-    pointer to the 1-element `SolSignerSeedsC` array. `bumpPtr` points to the 1-byte bump. -/
-@[inline] def writeSigner3 (sbuf litPtr litLen keyPtr bumpPtr : Ptr) : SolanaM Ptr := do
-  storeU64 sbuf 0  litPtr
-  storeU64 sbuf 8  litLen
-  storeU64 sbuf 16 keyPtr
-  storeU64 sbuf 24 32
-  storeU64 sbuf 32 bumpPtr
-  storeU64 sbuf 40 1
-  storeU64 sbuf 48 sbuf
-  storeU64 sbuf 56 3
-  return sbuf + 48
+/-- Store seed descriptor `i` (`{ptr, len}`) of the seed array at `arr`. -/
+@[inline] def seedDesc (arr i ptr len : UInt64) : SolanaM Unit := do
+  storeU64 arr (i * 16) ptr
+  storeU64 arr (i * 16 + 8) len
+
+/-- Write a 1-element `SolSignerSeedsC` `{arr, n}` at `sig` and return `sig`. -/
+@[inline] def signerFor (sig arr n : UInt64) : SolanaM Ptr := do
+  storeU64 sig 0 arr
+  storeU64 sig 8 n
+  return sig
+
+/-- Canonical PDA of the `n` seeds at `arr` for `progId` via `sol_try_find_program_address`:
+    writes the address to `outKey` and the bump byte to `outBump`. -/
+@[noinline] def findPda (arr n progId outKey outBump : UInt64) : SolanaM Unit := do
+  let rc ← tryFindProgramAddress arr n progId outKey outBump
+  SolanaM.require (rc == 0) Err.invalidSeeds
+
+/-- `true` iff `expected` is the canonical PDA of the `n` seeds at `arr` for `progId`. -/
+@[noinline] def isCanonicalPda (expected arr n progId : UInt64) : SolanaM Bool := do
+  -- 32B address + 8B bump
+  let buf ← stackAlloc 40
+  findPda arr n progId buf (buf + 32)
+  pubkeyEq buf expected
 
 /-- `SystemProgram::Allocate` (opcode 8u32) for `pdaAcc`, signed by the seeds in `signersPtr`
     (a 1-element `SolSignerSeedsC` array). -/
@@ -89,6 +104,16 @@ def rentExemptMinimumOf (lamportsPerByte thresholdLog2 space : UInt64) : UInt64 
 /-- SIMD-0194 default `Rent` (`6960` lamports per byte, threshold `1.0`). -/
 def rentExemptMinimum (space : UInt64) : UInt64 :=
   rentExemptMinimumOf 6960 0 space
+
+/-- Resize `acc` (owned by the running program) to `newLen` bytes in place by rewriting the
+    ABI v1 `data_len` header: growth is zero-filled and bounded by `MAX_PERMITTED_DATA_INCREASE`
+    over the instruction's original length. Rent top-up / refund is the caller's job. -/
+@[noinline] def resizeAccount (acc : AccountView) (newLen : UInt64) : SolanaM Unit := do
+  let orig := (← rawLoadU32 (acc + ABI.accOrigDataLenOffset)).toUInt64
+  SolanaM.require (newLen <= orig + ABI.maxPermittedDataIncrease) Err.invalidRealloc
+  let cur ← AccountView.dataLen acc
+  if newLen > cur then memset (AccountView.dataPtr acc + cur) 0 (newLen - cur)
+  rawStoreU64 (acc + ABI.accDataLenOffset) newLen
 
 /-- Largest account size `getRentExemptMinimum` accepts (Solana `MAX_PERMITTED_DATA_LENGTH`). -/
 abbrev MAX_ACCOUNT_SPACE : UInt64 := 10485760
