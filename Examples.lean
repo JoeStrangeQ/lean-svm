@@ -9,3 +9,4 @@ import Examples.BondingCurve
 import Examples.CompilerRegression
 import Examples.TransferHook
 import Examples.HookedTransfer
+import Examples.SyscallRegression

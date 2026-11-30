@@ -17,6 +17,7 @@ lake exe lean-svm build Examples.BondingCurve Examples.BondingCurve.entrypoint -
 lake exe lean-svm build Examples.TransferHook Examples.TransferHook.entrypoint -o build/transfer_hook.so
 lake exe lean-svm build Examples.HookedTransfer Examples.HookedTransfer.entrypoint -o build/hooked_transfer.so
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.entrypoint -o build/compiler_regression.so
+lake exe lean-svm build Examples.SyscallRegression Examples.SyscallRegression.entrypoint -o build/syscall_regression.so
 
 echo "=== 2b. Verify bit-for-bit reproducible compiler builds (independent invocations) ==="
 REPRO_DIR=$(mktemp -d)

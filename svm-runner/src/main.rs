@@ -1416,6 +1416,37 @@ fn set_transferring(svm: &mut LiteSVM, acc: &Address, on: bool) {
     svm.set_account(*acc, a).unwrap();
 }
 
+/// PDA syscall intrinsics (`sol_try_find_program_address` + `sol_create_program_address`)
+/// checked byte-for-byte against `Address::find_program_address` / `create_program_address`.
+fn test_syscall_regression() {
+    let so = load_so("syscall_regression.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    let program_id = Address::new_unique();
+    svm.add_program(program_id, &so).unwrap();
+    svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+    let mut cus = Vec::new();
+    for _ in 0..8 {
+        let out = Address::new_unique();
+        svm.set_account(out, Account { lamports: 10_000_000, data: vec![0x55u8; 128], owner: program_id, ..Default::default() }).unwrap();
+        let key = Address::new_unique();
+        let m = send_ix(&mut svm, &payer, &[], Instruction {
+            program_id, accounts: vec![AccountMeta::new(out, false)], data: key.as_ref().to_vec(),
+        }).expect("syscall regression failed");
+        cus.push(m.compute_units_consumed);
+        let (want, bump) = Address::find_program_address(&[b"pda", key.as_ref()], &program_id);
+        let d = svm.get_account(&out).unwrap().data;
+        assert_eq!(&d[32..64], want.as_ref(), "try_find_program_address address");
+        assert_eq!(d[64], bump, "try_find_program_address bump");
+        assert_eq!(&d[0..32], want.as_ref(), "create_program_address address");
+        assert!(d[65..].iter().all(|&b| b == 0x55), "bytes past the outputs must be untouched");
+    }
+    println!(
+        "[PASS] SyscallReg   | .so = {:>6} B | CUs = {:>5} (try_find + create_program_address, 8 random keys)",
+        so.len(), cus.iter().max().unwrap()
+    );
+}
+
 fn test_transfer_hook() {
     let hook_so = load_so("transfer_hook.so");
     let caller_so = load_so("hooked_transfer.so");
@@ -1608,6 +1639,7 @@ fn main() {
     test_transfer_hook();
     test_security_regressions();
     test_compiler_optimizations();
+    test_syscall_regression();
     bench_vs_rust();
     println!("  ALL 10 FORMALLY VERIFIED LEAN 4 PROGRAMS + HEAD-TO-HEAD RUST BENCHMARKS PASSED!");
     println!("==================================================================================");

@@ -272,6 +272,9 @@ structure SvmState where
   /-- Pluggable CPI callee semantics `(mem, inv) ↦ (rc, proposedMem)` constrained by
       Agave's writable-account writeback boundary in `sysInvokeSignedC`. -/
   cpiHandler : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8) := defaultCpiHandler
+  /-- Ed25519 on-curve oracle for PDA derivation (`sol_create_program_address` /
+      `sol_try_find_program_address`). Curve arithmetic is not modeled; default: never on curve. -/
+  isOnCurve : List UInt8 → Bool := fun _ => false
 
 namespace SvmState
 
@@ -925,6 +928,101 @@ theorem sysInvokeSignedC_system_allocate_and_assign :
     | _ => false) = true := by
   rfl
 
+/-! ### Program Derived Address Syscall Intrinsics -/
+
+/-- ASCII `"ProgramDerivedAddress"`, appended by Agave when hashing PDA seeds. -/
+def pdaMarker : List UInt8 :=
+  [0x50, 0x72, 0x6f, 0x67, 0x72, 0x61, 0x6d, 0x44, 0x65, 0x72, 0x69, 0x76, 0x65, 0x64,
+   0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73]
+
+/-- Every `(ptr, len)` seed descriptor at `valsPtr` has `len ≤ 32` (Agave `MAX_SEED_LEN`). -/
+def SvmState.seedLensOk (s : SvmState) (valsPtr : UInt64) : Nat → Bool
+  | 0 => true
+  | k + 1 => s.readU64 (valsPtr + 8) ≤ 32 && s.seedLensOk (valsPtr + 16) k
+
+/-- Candidate PDA digest `sha256(seeds ‖ extra ‖ program_id ‖ "ProgramDerivedAddress")`. -/
+def SvmState.pdaHash (s : SvmState) (seedsPtr seedsLen progIdPtr : UInt64) (extra : List UInt8) :
+    List UInt8 :=
+  Sha256.hash (s.readSliceVec seedsPtr seedsLen.toNat ++ extra ++ s.readBytes progIdPtr 32 ++ pdaMarker)
+
+/-- Derive a program address from `seedsLen` `(ptr, len)` seed descriptors at `seedsPtr` and the
+    32-byte program ID at `progIdPtr`, writing the 32-byte address to `outPtr`, via
+    `sol_create_program_address`. Returns `1` without mutating memory on more than 16 seeds,
+    a seed over 32 bytes, or an on-curve digest (Agave aborts with `BadSeeds` on the first two;
+    the model reports `1`, so treat them as caller preconditions). -/
+@[noinline] def sysCreateProgramAddress (seedsPtr seedsLen progIdPtr outPtr : UInt64)
+    (s : SvmState) : SvmStep UInt64 :=
+  if seedsLen > 16 || !(s.seedLensOk seedsPtr seedsLen.toNat) then .ok 1 s
+  else
+    let h := s.pdaHash seedsPtr seedsLen progIdPtr []
+    if s.isOnCurve h then .ok 1 s else .ok 0 (s.writeBytes outPtr h)
+
+/-- Bump search used by `sysTryFindProgramAddress`: tries `k`, `k - 1`, ..., `1`. -/
+def SvmState.findBump (s : SvmState) (seedsPtr seedsLen progIdPtr : UInt64) :
+    Nat → Option (List UInt8 × UInt8)
+  | 0 => none
+  | k + 1 =>
+    let bump : UInt8 := (k + 1).toUInt8
+    let h := s.pdaHash seedsPtr seedsLen progIdPtr [bump]
+    if s.isOnCurve h then s.findBump seedsPtr seedsLen progIdPtr k else some (h, bump)
+
+/-- Find the canonical (highest off-curve) bump for `seedsLen ≤ 15` seeds via
+    `sol_try_find_program_address`, writing the 32-byte address to `outPtr` and the bump byte to
+    `bumpPtr`. Returns `1` without mutating memory when no bump in `255 ..= 1` is off-curve. -/
+@[noinline] def sysTryFindProgramAddress (seedsPtr seedsLen progIdPtr outPtr bumpPtr : UInt64)
+    (s : SvmState) : SvmStep UInt64 :=
+  if seedsLen > 15 || !(s.seedLensOk seedsPtr seedsLen.toNat) then .ok 1 s
+  else
+    match s.findBump seedsPtr seedsLen progIdPtr 255 with
+    | none => .ok 1 s
+    | some (h, bump) => .ok 0 ((s.writeBytes outPtr h).writeU8 bumpPtr bump)
+
+/-- **THEOREM (`sysCreateProgramAddress_spec` — Seed-Limit Rejection, Exact Digest & Frame)**:
+    1. More than 16 seeds returns `.ok 1 s` without mutating memory.
+    2. In-limit, off-curve seeds return `.ok 0 s'` with `s'.readBytes outPtr 32` equal to
+       `sha256(seeds ‖ program_id ‖ "ProgramDerivedAddress")`, and every byte outside
+       `[outPtr, outPtr + 32)` preserved. -/
+theorem sysCreateProgramAddress_spec (seedsPtr seedsLen progIdPtr outPtr : UInt64) (s : SvmState) :
+    (seedsLen > 16 → sysCreateProgramAddress seedsPtr seedsLen progIdPtr outPtr s = .ok 1 s) ∧
+    (seedsLen ≤ 16 → s.seedLensOk seedsPtr seedsLen.toNat = true →
+      s.isOnCurve (s.pdaHash seedsPtr seedsLen progIdPtr []) = false →
+      outPtr.toNat + 32 ≤ 2 ^ 64 →
+      ∃ s', sysCreateProgramAddress seedsPtr seedsLen progIdPtr outPtr s = .ok 0 s' ∧
+        s'.readBytes outPtr 32 = s.pdaHash seedsPtr seedsLen progIdPtr [] ∧
+        ∀ x : UInt64, (x.toNat < outPtr.toNat ∨ outPtr.toNat + 32 ≤ x.toNat) → s'.mem x = s.mem x) := by
+  constructor
+  · intro h; unfold sysCreateProgramAddress; simp [h]
+  · intro hn hok hoff hnw
+    have hn' : decide (seedsLen > 16) = false := decide_eq_false (UInt64.not_lt.mpr hn)
+    unfold sysCreateProgramAddress
+    simp only [hn', hok, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, hoff]
+    have hlen : (s.pdaHash seedsPtr seedsLen progIdPtr []).length = 32 := Sha256.hash_length _
+    refine ⟨_, rfl, ?_, ?_⟩
+    · have hrb := SvmState.readBytes_writeBytes_same s outPtr (s.pdaHash seedsPtr seedsLen progIdPtr [])
+        (by rw [hlen]; exact hnw)
+      rwa [hlen] at hrb
+    · intro x hout
+      exact SvmState.writeBytes_mem_outside s outPtr _ x (by rw [hlen]; exact hnw) (by rw [hlen]; exact hout)
+
+/-- **THEOREM (`sysTryFindProgramAddress_canonical`)**: when the bump-`255` digest is off-curve
+    (the overwhelmingly common case), the syscall succeeds, writes that digest, and reports bump
+    `255` — i.e. the returned bump is the highest valid one. -/
+theorem sysTryFindProgramAddress_canonical (seedsPtr seedsLen progIdPtr outPtr bumpPtr : UInt64)
+    (s : SvmState) (hn : seedsLen ≤ 15) (hok : s.seedLensOk seedsPtr seedsLen.toNat = true)
+    (hoff : s.isOnCurve (s.pdaHash seedsPtr seedsLen progIdPtr [255]) = false) :
+    sysTryFindProgramAddress seedsPtr seedsLen progIdPtr outPtr bumpPtr s =
+      .ok 0 ((s.writeBytes outPtr (s.pdaHash seedsPtr seedsLen progIdPtr [255])).writeU8 bumpPtr 255) := by
+  have hn' : decide (seedsLen > 15) = false := decide_eq_false (UInt64.not_lt.mpr hn)
+  unfold sysTryFindProgramAddress
+  simp only [hn', hok, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  have : s.findBump seedsPtr seedsLen progIdPtr 255 =
+      some (s.pdaHash seedsPtr seedsLen progIdPtr [255], 255) := by
+    show s.findBump seedsPtr seedsLen progIdPtr (254 + 1) = _
+    rw [SvmState.findBump.eq_2]
+    have hb : ((254 + 1 : Nat).toUInt8) = (255 : UInt8) := rfl
+    simp only [hb, hoff, Bool.false_eq_true, ↓reduceIte]
+  rw [this]
+
 /-! ### Ergonomic `SolanaM` Wrappers -/
 
 @[inline] def loadU8  (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt8  := rawLoadU8  (ptr + off)
@@ -945,5 +1043,9 @@ theorem sysInvokeSignedC_system_allocate_and_assign :
 @[inline] def memset (dst val len : UInt64) : SolanaM Unit := sysMemset dst val len
 @[inline] def sha256 (valsPtr valsLen resultPtr : UInt64) : SolanaM UInt64 := sysSha256 valsPtr valsLen resultPtr
 @[inline] def getClock (outPtr : UInt64) : SolanaM UInt64 := sysGetClock outPtr
+@[inline] def createProgramAddress (seedsPtr seedsLen progIdPtr outPtr : UInt64) : SolanaM UInt64 :=
+  sysCreateProgramAddress seedsPtr seedsLen progIdPtr outPtr
+@[inline] def tryFindProgramAddress (seedsPtr seedsLen progIdPtr outPtr bumpPtr : UInt64) : SolanaM UInt64 :=
+  sysTryFindProgramAddress seedsPtr seedsLen progIdPtr outPtr bumpPtr
 
 end LeanSVM
