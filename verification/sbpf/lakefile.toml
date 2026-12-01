@@ -1,0 +1,23 @@
+name = "hook-sbpf"
+defaultTargets = ["HookSbpf", "hook-sbpf-check"]
+
+[[require]]
+name = "solanalib"
+path = "../../../solanalib"
+
+[[lean_lib]]
+name = "HookSbpf"
+
+[[lean_exe]]
+name = "hook-sbpf-check"
+root = "Main"
+
+# Differential run of the compiled hook (v3 layer over Solanalib's interpreter) against the
+# Lean source, on the witness inputs of ../solanalib.
+[[require]]
+name = "hook-solanalib"
+path = "../solanalib"
+
+[[lean_exe]]
+name = "hook-sbpf-diff"
+root = "Diff"
