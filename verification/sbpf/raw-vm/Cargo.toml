@@ -1,0 +1,13 @@
+[package]
+name = "hook-raw-vm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Runs build/transfer_hook.so in solana-sbpf 0.23 (the VM LiteSVM 0.18 uses) on raw input
+# buffers, with the same syscall meanings as lean-svm's model.
+[dependencies]
+solana-sbpf = "=0.23.0"
+sha2 = "=0.10.9"
+
+[workspace]
