@@ -4,6 +4,7 @@ use {
     solana_account::Account,
     solana_address::{address, Address},
     solana_clock::Clock,
+    solana_rent::Rent,
     solana_instruction::{account_meta::AccountMeta, Instruction},
     solana_keypair::Keypair,
     solana_message::Message,
@@ -1263,6 +1264,67 @@ fn bench_vs_rust() {
     println!("==================================================================================");
 }
 
+/// PDA syscall intrinsics (`sol_try_find_program_address` + `sol_create_program_address`)
+/// checked byte-for-byte against `Address::find_program_address` / `create_program_address`.
+fn test_syscall_regression() {
+    let so = load_so("syscall_regression.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    let program_id = Address::new_unique();
+    svm.add_program(program_id, &so).unwrap();
+    svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+    let mut cus = Vec::new();
+    for _ in 0..8 {
+        let out = Address::new_unique();
+        svm.set_account(out, Account { lamports: 10_000_000, data: vec![0x55u8; 128], owner: program_id, ..Default::default() }).unwrap();
+        let key = Address::new_unique();
+        let m = send_ix(&mut svm, &payer, &[], Instruction {
+            program_id, accounts: vec![AccountMeta::new(out, false)], data: key.as_ref().to_vec(),
+        }).expect("syscall regression failed");
+        cus.push(m.compute_units_consumed);
+        let (want, bump) = Address::find_program_address(&[b"pda", key.as_ref()], &program_id);
+        let d = svm.get_account(&out).unwrap().data;
+        assert_eq!(&d[32..64], want.as_ref(), "try_find_program_address address");
+        assert_eq!(d[64], bump, "try_find_program_address bump");
+        assert_eq!(&d[0..32], want.as_ref(), "create_program_address address");
+        let rent = svm.get_sysvar::<Rent>();
+        #[allow(deprecated)]
+        {
+            assert_eq!(u64::from_le_bytes(d[72..80].try_into().unwrap()), rent.lamports_per_byte);
+            assert_eq!(&d[80..88], &rent.exemption_threshold);
+            assert_eq!(d[88], rent.burn_percent);
+        }
+        assert_eq!(u64::from_le_bytes(d[96..104].try_into().unwrap()), svm.minimum_balance_for_rent_exemption(165));
+        assert!(d[104..].iter().all(|&b| b == 0x55), "bytes past the outputs must be untouched");
+    }
+    // Non-default Rent sysvars: thresholds 2.0 and 4.0 are exact; 1.5 is rejected, not guessed.
+    // (pre-SIMD-0194 rent was 3480 lamports/byte-year x 2.0 years.)
+    for (lpby, thr, ok) in [(3480u64, 2.0f64, true), (1000, 4.0, true), (3480, 1.5, false)] {
+        let mut rent = svm.get_sysvar::<Rent>();
+        rent.lamports_per_byte = lpby;
+        #[allow(deprecated)]
+        { rent.exemption_threshold = thr.to_le_bytes(); }
+        svm.set_sysvar::<Rent>(&rent);
+        svm.expire_blockhash();
+        let out = Address::new_unique();
+        svm.set_account(out, Account { lamports: 10_000_000, data: vec![0x55u8; 128], owner: program_id, ..Default::default() }).unwrap();
+        let res = send_ix(&mut svm, &payer, &[], Instruction {
+            program_id, accounts: vec![AccountMeta::new(out, false)], data: Address::new_unique().as_ref().to_vec(),
+        });
+        if ok {
+            res.expect("custom rent failed");
+            let d = svm.get_account(&out).unwrap().data;
+            assert_eq!(u64::from_le_bytes(d[96..104].try_into().unwrap()), ((128 + 165) as f64 * lpby as f64 * thr) as u64);
+        } else {
+            assert!(res.is_err(), "non power-of-two threshold must be rejected");
+        }
+    }
+    println!(
+        "[PASS] SyscallReg   | .so = {:>6} B | CUs = {:>5} (try_find + create_program_address + rent sysvar, 8 random keys)",
+        so.len(), cus.iter().max().unwrap()
+    );
+}
+
 fn main() {
     println!("==================================================================================");
     println!("  lean-svm Full LiteSVM Verification & CU Benchmarks (SPL Token + Token-2022)");
@@ -1277,7 +1339,8 @@ fn main() {
     test_bonding_curve();
     test_security_regressions();
     test_compiler_optimizations();
+    test_syscall_regression();
     bench_vs_rust();
-    println!("  ALL 8 FORMALLY VERIFIED LEAN 4 PROGRAMS + HEAD-TO-HEAD RUST BENCHMARKS PASSED!");
+    println!("  ALL 9 FORMALLY VERIFIED LEAN 4 PROGRAMS + HEAD-TO-HEAD RUST BENCHMARKS PASSED!");
     println!("==================================================================================");
 }
