@@ -3,7 +3,7 @@
   End-to-end LiteSVM regression for the PDA syscall intrinsics:
   1. `sol_try_find_program_address` (canonical bump search, 2 seeds)
   2. `sol_create_program_address` (re-derivation from 3 seeds incl. the found bump byte)
-  3. `sol_get_rent_sysvar` + `getRentExemptMinimum` (live rent-exempt minimum)
+  3. `sol_get_rent_sysvar` + `LeanSVM.PdaCPI.getRentExemptMinimum` (live rent-exempt minimum)
 
   Instruction data: `[key:Pubkey]` (32 bytes, used as seed 2)
 
@@ -22,28 +22,6 @@ import LeanSVM
 open LeanSVM
 
 namespace Examples.SyscallRegression
-
-/-- Rent-exempt minimum `((128 + space) * lamportsPerByte) <<< thresholdLog2` for an
-    exemption threshold of exactly `2 ^ thresholdLog2` years. -/
-def rentExemptMinimumOf (lamportsPerByte thresholdLog2 space : UInt64) : UInt64 :=
-  ((128 + space) * lamportsPerByte) <<< thresholdLog2
-
-/-- Read the live Rent sysvar via `sol_get_rent_sysvar` and return the rent-exempt minimum for
-    `space ≤ 10 MiB` bytes. Only thresholds `2^k`, `0 ≤ k ≤ 7`, are accepted (exact in `f64`);
-    anything else fails with `unsupportedSysvar` rather than guessing. -/
-@[noinline] def getRentExemptMinimum (space : UInt64) : SolanaM UInt64 := do
-  SolanaM.require (space <= 10485760) Err.invalidArgument
-  let buf ← stackAlloc 24
-  let rc ← getRent buf
-  SolanaM.require (rc == 0) Err.unsupportedSysvar
-  let lpby ← loadU64 buf 0
-  let thr  ← loadU64 buf 8
-  SolanaM.require (lpby < 0x100000000) Err.unsupportedSysvar
-  -- f64 2^k: zero sign + zero fraction, biased exponent 1023 + k
-  SolanaM.require ((thr &&& 0x800FFFFFFFFFFFFF) == 0) Err.unsupportedSysvar
-  let exp := thr >>> 52
-  SolanaM.require (exp >= 1023 && exp <= 1030) Err.unsupportedSysvar
-  return rentExemptMinimumOf lpby (exp - 1023) space
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (outAcc, ix, progId) ← Input.parse1 input
@@ -75,7 +53,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   storeU64 d 72 (← loadU64 rent 0)
   storeU64 d 80 (← loadU64 rent 8)
   storeU8  d 88 (← loadU8 rent 16)
-  let minBal ← getRentExemptMinimum 165
+  let minBal ← LeanSVM.PdaCPI.getRentExemptMinimum 165
   storeU64 d 96 minBal
 
 end Examples.SyscallRegression
