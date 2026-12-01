@@ -8,6 +8,8 @@ import LeanSVM.Input
 import LeanSVM.Math
 import LeanSVM.CPI
 import LeanSVM.Verify
+import LeanSVM.PdaCPI
+import LeanSVM.TransferHook
 import LeanSVM.SBPF.ISA
 import LeanSVM.SBPF.Peephole
 import LeanSVM.SBPF.ELF
