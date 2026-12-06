@@ -7,4 +7,5 @@ import Examples.Lending
 import Examples.DutchAuction
 import Examples.BondingCurve
 import Examples.CompilerRegression
+import Examples.ErrExit
 import Examples.CertifiedCounter

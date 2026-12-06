@@ -774,6 +774,46 @@ fn test_bonding_curve() {
 /// Security regression tests across hardened examples:
 /// dirty-buffer init zeroing, wrong-owner rejection, exact dataLen enforcement,
 /// aliased/self-transfer rejection, and spoofed `noop.so` token/system program rejection!
+/// Error exits with a code only known at run time (`Examples/ErrExit.lean`). A 0 code must
+/// still fail (`Custom(0)`), and a non-zero code must come back unchanged, also when a
+/// caller passes on a helper's error (the exit `foldDecidedZeroTests` simplifies).
+fn test_err_exit() {
+    let so = load_so("err_exit.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    let program_id = Address::new_unique();
+    svm.add_program(program_id, &so).unwrap();
+    svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+    // (a, b, expected): Ok(return data) or Err(custom error code)
+    let cases: &[(u64, u64, Result<u64, u32>)] = &[
+        (0, 5, Err(0)),   // `fail a` after a branch proved `a == 0`
+        (1, 5, Err(0)),   // helper fails with a run-time 0, passed on by its caller
+        (5, 5, Err(4)),   // helper fails with 4, passed on unchanged
+        (4, 9, Err(0)),   // `fail (a - 4)`: computed 0, no earlier test
+        (6, 9, Err(2)),   // `fail (a - 4)`: computed 2
+        (7, 3, Ok(15)),
+        (12, 2, Ok(18)),
+    ];
+    let mut cus = 0;
+    for &(a, b, want) in cases {
+        let mut data = a.to_le_bytes().to_vec();
+        data.extend_from_slice(&b.to_le_bytes());
+        let got = match send_ix(&mut svm, &payer, &[], Instruction { program_id, accounts: vec![], data }) {
+            Ok(meta) => {
+                cus = meta.compute_units_consumed;
+                Ok(u64::from_le_bytes(meta.return_data.data.as_slice().try_into().expect("8-byte return data")))
+            }
+            Err(e) => Err(format!("{:?}", e.err)),
+        };
+        let want = want.map_err(|code| format!("InstructionError(0, Custom({code}))"));
+        assert_eq!(got, want, "err_exit({a}, {b})");
+    }
+    println!(
+        "[PASS] ErrExit      | .so = {:>6} B | CUs = {:>5} (run-time error codes, 0 included)",
+        so.len(), cus
+    );
+}
+
 fn test_security_regressions() {
     let noop_so = load_so("noop.so");
     let lending_so = load_so("lending.so");
@@ -1689,6 +1729,7 @@ fn main() {
     test_lending();
     test_dutch_auction();
     test_bonding_curve();
+    test_err_exit();
     test_security_regressions();
     test_compiler_optimizations();
     test_spl_token_v1_parity();

@@ -2440,6 +2440,53 @@ where
         maxStack := max maxStack (← get).stackAllocBytes
       modify fun st => { st with stackAllocBytes := maxStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
 
+
+/-- Fold a test of `r` against 0 that an earlier test has already decided.
+
+    `ensureNonZeroErrReg` guards every dynamic error exit with `if r != 0 then r else
+    Err.customBase`. Most error exits sit in the error arm of `if rc == 0 then .. else ..`
+    on the same register (a fallible helper's return code passed on by its caller), where
+    the guard can never take its zero side. None of the optimizer passes removes it.
+
+    A block `B` that ends in `brCmpImm (eq|ne) r 0` becomes a plain jump when its only
+    incoming edge comes from a block `P` that ends in `brCmpImm (eq|ne) r 0` on the same
+    `r`, with `P`'s two targets distinct. `P` then dominates `B` and the IR is SSA, so `r`
+    has the same value at both tests. A guard with no such earlier test is left as it is.
+    The blocks this makes unreachable are removed by `cfgCleanupPass`. -/
+private def foldDecidedZeroTests (f : Func) : Func := Id.run do
+  let mut preds : Std.HashMap BlockId (Array BlockId) := {}
+  for b in f.blocks do
+    let targets : Array BlockId := match b.term with
+      | .jmp t _ => #[t]
+      | .br _ t _ e _ => #[t, e]
+      | .brCmp _ _ _ t _ e _ => #[t, e]
+      | .brCmpImm _ _ _ t _ e _ => #[t, e]
+      | .ret _ | .unreach => #[]
+    for t in targets do
+      preds := preds.insert t ((preds.getD t #[]).push b.id)
+  let entryId := match f.blocks[0]? with | some b => b.id | none => 0
+  let byId : Std.HashMap BlockId Block := f.blocks.foldl (fun m b => m.insert b.id b) {}
+  let blocks := f.blocks.map fun b =>
+    match b.term with
+    | .brCmpImm op r 0 t tArgs e eArgs =>
+      if b.id == entryId || b.params.contains r || !(op == .eq || op == .ne) then b else
+      match preds.getD b.id #[] with
+      | #[p] =>
+        match byId.get? p with
+        | some pb =>
+          match pb.term with
+          | .brCmpImm pop pr 0 pt _ pe _ =>
+            if pr != r || pt == pe || p == b.id || !(pop == .eq || pop == .ne) then b else
+            -- `r != 0` holds in `b` when `b` is the true side of `ne` or the false side of `eq`.
+            let nonZero := (pop == .ne) == (b.id == pt)
+            let takeTrue := (op == .ne) == nonZero
+            { b with term := if takeTrue then .jmp t tArgs else .jmp e eArgs }
+          | _ => b
+        | none => b
+      | _ => b
+    | _ => b
+  { f with blocks := blocks }
+
 /-- Lower a top-level Lean 4 Solana entrypoint declaration (`input : Ptr → SolanaM Unit` or `Ptr → UInt64`)
     from its monomorphic LCNF into an unoptimized `SbfIR.Program`. -/
 def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Program := do
@@ -2481,7 +2528,9 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
   let initState : LowerState := { env, callCounts := counts }
   match action.run initState with
   | .ok (fn, finalSt) =>
-    return { entry := fn, helpers := finalSt.outlinedHelpers, rodata := finalSt.rodata.bytes }
+    return { entry := foldDecidedZeroTests fn,
+             helpers := finalSt.outlinedHelpers.map foldDecidedZeroTests,
+             rodata := finalSt.rodata.bytes }
   | .error e => .error e
 
 end LeanSVM.Compiler
