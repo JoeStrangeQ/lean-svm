@@ -19,15 +19,17 @@ open Solanalib.Specs.Core (Instruction.systemTransfer Instruction.systemAllocate
 
 /-! ### System requests -/
 
-/-- Accounts: System program (key all zero), payer, new account, owner key. -/
+/-- Accounts: System program (key all zero), payer, new account, owner key. The payer and the new
+account are signer and writable (record bytes 1 and 2): upstream `sol_invoke_signed_c` rejects a
+request that raises an account's privileges. -/
 abbrev csSys : UInt64 := 0x400000000
 abbrev csPay : UInt64 := 0x400001000
 abbrev csPda : UInt64 := 0x400002000
 abbrev csOwn : UInt64 := 0x400003000
 
 def csMem : UInt64 → UInt8 :=
-  segMem [(0x400000008, List.replicate 32 0), (0x400001008, wkey 1), (0x400002008, wkey 2),
-    (0x400003000, wkey 3)]
+  segMem [(0x400000008, List.replicate 32 0), (0x400001001, [1, 1]), (0x400001008, wkey 1),
+    (0x400002001, [1, 1]), (0x400002008, wkey 2), (0x400003000, wkey 3)]
 
 /-- An expectation used only where the callee is not called. -/
 def csDummy : CpiInstruction := Instruction.systemAllocate (.ofBytes []) 0
