@@ -125,4 +125,6 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
   states set `callerProgramId := wProg` (upstream checks PDA signers against the caller).
   The witness keys spell the seed strings as byte lists: `ascii` (via `String.toList`) took
   over 5 minutes per use in the kernel; with byte lists the module builds in about 8 minutes.
-- Builds: everything up to `SysModelWitness`, `BrSysWords`, `SysModelHook`, `Cf*` through `CfCreatePda`. Next: the rest of the full build.
+- Builds: `lake build HookVerif HookVerifAudit` passes in full (441 jobs; axiom audit: 1542
+  declarations, only `propext`, `Classical.choice`, `Quot.sound`).
+- The READMEs pin the rebuilt 16,640-byte hook binary. Next: `verification/sbpf/run-corpus.sh`.
