@@ -89,82 +89,32 @@ theorem cf_memWriteU64_gen (m : UInt64 → UInt8) (p a v : UInt64) (hp : p.toNat
 theorem cf_memZeroBytes_off (m : UInt64 → UInt8) (d : UInt64) (n : Nat) (a : UInt64)
     (hd : d.toNat + n < 2 ^ 64) (ha : a.toNat < d.toNat ∨ d.toNat + n ≤ a.toNat) :
     memZeroBytes m d n a = m a := by
-  induction n generalizing m d with
-  | zero => rfl
-  | succ k ih =>
-    simp only [memZeroBytes]
-    have h1 : (d + 1).toNat = d.toNat + 1 := by
-      simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega
-    rw [ih _ _ (by omega) (by omega)]
-    simp only [memWriteU8, beq_iff_eq]
-    rw [if_neg (fun e => by subst e; omega)]
+  rw [SysModel.memZeroBytes_apply m n d a hd, if_neg (by omega)]
 
 /-- `memZeroBytes`: bytes inside `[d, d + n)` are zero. -/
 theorem cf_memZeroBytes_in (m : UInt64 → UInt8) (d : UInt64) (n : Nat) (a : UInt64)
     (hd : d.toNat + n < 2 ^ 64) (ha : d.toNat ≤ a.toNat ∧ a.toNat < d.toNat + n) :
     memZeroBytes m d n a = 0 := by
-  induction n generalizing m d with
-  | zero => omega
-  | succ k ih =>
-    simp only [memZeroBytes]
-    have h1 : (d + 1).toNat = d.toNat + 1 := by
-      simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega
-    by_cases e : a = d
-    · subst e
-      rw [cf_memZeroBytes_off _ _ _ _ (by omega) (by omega)]
-      simp [memWriteU8]
-    · exact ih _ _ (by omega) ⟨by
-        have : a.toNat ≠ d.toNat := fun h => e (UInt64.toNat_inj.mp h)
-        omega, by omega⟩
+  rw [SysModel.memZeroBytes_apply m n d a hd, if_pos ha]
 
 /-- `memCopyBytes`: bytes outside `[d, d + n)` are unchanged. -/
 theorem cf_memCopyBytes_off (m : UInt64 → UInt8) (d s : UInt64) (n : Nat) (a : UInt64)
     (hd : d.toNat + n < 2 ^ 64) (ha : a.toNat < d.toNat ∨ d.toNat + n ≤ a.toNat) :
     memCopyBytes m d s n a = m a := by
-  induction n generalizing m d s with
-  | zero => rfl
-  | succ k ih =>
-    simp only [memCopyBytes]
-    have h1 : (d + 1).toNat = d.toNat + 1 := by
-      simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega
-    rw [ih _ _ _ (by omega) (by omega)]
-    simp only [memWriteU8, beq_iff_eq]
-    rw [if_neg (fun e => by subst e; omega)]
+  unfold memCopyBytes
+  dsimp only
+  rw [if_neg (fun h => by have := (SysModel.sub_toNat_lt_iff d a n hd).mp h; omega)]
 
 /-- `memCopyBytes` from a source range disjoint from the destination: byte `d + i` is the
 source byte `s + i`. -/
 theorem cf_memCopyBytes_in (m : UInt64 → UInt8) (d s : UInt64) (n : Nat) (a : UInt64)
-    (hd : d.toNat + n < 2 ^ 64) (hs : s.toNat + n < 2 ^ 64)
-    (hdis : s.toNat + n ≤ d.toNat ∨ d.toNat + n ≤ s.toNat)
+    (hd : d.toNat + n < 2 ^ 64) (_hs : s.toNat + n < 2 ^ 64)
+    (_hdis : s.toNat + n ≤ d.toNat ∨ d.toNat + n ≤ s.toNat)
     (ha : d.toNat ≤ a.toNat ∧ a.toNat < d.toNat + n) :
     memCopyBytes m d s n a = m (s + (a - d)) := by
-  induction n generalizing m d s with
-  | zero => omega
-  | succ k ih =>
-    simp only [memCopyBytes]
-    have h1 : (d + 1).toNat = d.toNat + 1 := by
-      simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega
-    have h2 : (s + 1).toNat = s.toNat + 1 := by
-      simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega
-    by_cases e : a = d
-    · subst e
-      rw [cf_memCopyBytes_off _ _ _ _ _ (by omega) (by omega)]
-      simp [memWriteU8]
-    · have hne : a.toNat ≠ d.toNat := fun h => e (UInt64.toNat_inj.mp h)
-      rw [ih _ _ _ (by omega) (by omega) (by omega) ⟨by omega, by omega⟩]
-      have ee : s + 1 + (a - (d + 1)) = s + (a - d) := by
-        apply UInt64.toNat_inj.mp
-        simp only [UInt64.toNat_add, UInt64.toNat_sub_of_le _ _ (show d + 1 ≤ a from by
-          rw [UInt64.le_iff_toNat_le]; omega), UInt64.toNat_sub_of_le _ _ (show d ≤ a from by
-          rw [UInt64.le_iff_toNat_le]; omega), h1, h2]
-        omega
-      rw [ee]
-      simp only [memWriteU8, beq_iff_eq]
-      rw [if_neg (fun e2 => by
-        have := congrArg UInt64.toNat e2
-        simp only [UInt64.toNat_add, UInt64.toNat_sub_of_le _ _ (show d ≤ a from by
-          rw [UInt64.le_iff_toNat_le]; omega)] at this
-        omega)]
+  unfold memCopyBytes
+  dsimp only
+  rw [if_pos ((SysModel.sub_toNat_lt_iff d a n hd).mpr ha), UInt64.ofNat_toNat]
 
 /-- `a - p < w` as `UInt64` is membership in `[p, p + w)` when `p ≤ a`. -/
 theorem cf_sub_lt {a p w : UInt64} (h1 : p.toNat ≤ a.toNat) (h2 : a.toNat < p.toNat + w.toNat) :
