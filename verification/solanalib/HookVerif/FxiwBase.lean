@@ -14,7 +14,7 @@ import HookVerif.Pda
 namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice leNat records recordOffset instrDataOffset serialize slotOf
-  Frame TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE rentEpochField
+  Frame TxState Profile Account Pubkey MM_INPUT_START rentEpochField
   CryptoPrimitives)
 
 /-- An `EntryRun` whose state's crypto primitives are `C`. -/
@@ -63,7 +63,7 @@ theorem fxiw_key_bytes (hL : Loaded s (serialize .v1 p ts f)) {j : Nat}
       (ts.key (f.accounts[j]).txIdx).bytes := by
   have hroom := hL.room
   have hend := rb_rec_end (p := p) (ts := ts) hj hacct
-  unfold MAX_PERMITTED_DATA_INCREASE at hend
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hend
   have hj' : j < (records .v1 p ts f).length := by rw [records_length']; exact hj
   have hrec := acct_record (p := p) (ts := ts) hj hacct
   have hfields := Solanalib.Runtime.recordV1_fields (f.accounts[j]).signer

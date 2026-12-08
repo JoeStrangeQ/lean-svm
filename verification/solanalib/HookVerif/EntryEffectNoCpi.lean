@@ -20,7 +20,7 @@ import HookVerif.ChecksSol
 namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes leNat records recordOffset instrDataOffset serialize slotOf Frame
-  TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE CryptoPrimitives
+  TxState Profile Account Pubkey MM_INPUT_START CryptoPrimitives
   rentEpochField)
 
 /-- A 4-byte tag read as a `u32`. -/
@@ -121,7 +121,7 @@ theorem rb_setConfig_inFrame {s t : SvmState} {p : Profile} {ts : TxState} {f : 
   have hID : instrDataOffset .v1 p ts f + f.data.length < 2 ^ 62 := by omega
   rw [hz] at h hnext
   simp only [Nat.zero_add] at hnext
-  unfold MAX_PERMITTED_DATA_INCREASE at hnext
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hnext
   have e96 : inAt 8 + 88 = inAt 96 := inAt_add 88 (by simp)
   have hd : (inAt 8 + 88).toNat + 96 ≤ 2 ^ 64 := by
     rw [e96, inAt_toNat (by omega)]; unfold MM_INPUT_START; omega
@@ -151,7 +151,7 @@ theorem setConfigEffect_holds (C : CryptoPrimitives) (P : Pubkey) : SetConfigEff
   have hnext := rb_next_after (p := p) (ts := ts) h0 hs0
   rw [hz] at hnext
   simp only [Nat.zero_add] at hnext
-  unfold MAX_PERMITTED_DATA_INCREASE at hnext
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hnext
   apply rb_hookEffect hL hR hF
   intro j hj hacct
   by_cases j0 : j = 0
@@ -212,11 +212,11 @@ theorem executeEffect_holds (C : CryptoPrimitives) (P : Pubkey) : ExecuteEffect 
     have hs6 := slot_of_marker hL hn (j := 6) (by omega) hmark
     have hn6 := rb_next_after (p := p) (ts := ts) (by omega) hs6
     simp only [Nat.reduceAdd] at hn6
-    unfold MAX_PERMITTED_DATA_INCREASE at hn6
+    unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hn6
     apply rb_hookEffect hL hR hF
     intro j hj hacct
     have hnj := rb_next_after (p := p) (ts := ts) hj hacct
-    unfold MAX_PERMITTED_DATA_INCREASE at hnj
+    unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hnj
     rcases Nat.lt_trichotomy j 6 with hlt | rfl | hgt
     · have hm := rb_recordOffset_mono (p := p) (ts := ts) (f := f) (j := j + 1) (k := 6)
         (by omega) (by omega)

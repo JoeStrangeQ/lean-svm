@@ -11,6 +11,12 @@ import Examples.TransferHook
 
 namespace LeanSVM
 
+/-- Rent sysvar fields under their old proof-side names. Upstream keeps them in `s.rent`
+(`RentSysvar`), and `sysGetRent` writes `s.rent.toBytes`. -/
+abbrev SvmState.rentLamportsPerByte (s : SvmState) : UInt64 := s.rent.lamportsPerByteYear
+abbrev SvmState.rentExemptionThreshold (s : SvmState) : UInt64 := s.rent.exemptionThresholdBits
+abbrev SvmState.rentBurnPercent (s : SvmState) : UInt8 := s.rent.burnPercent
+
 /-- The curve test the model uses: on curve iff not `Ed25519.isOffCurveBytes`. It does not depend
 on the state; the state argument only keeps the `s.isOnCurve h` notation. -/
 def SvmState.isOnCurve (_ : SvmState) (h : List UInt8) : Bool := !Ed25519.isOffCurveBytes h

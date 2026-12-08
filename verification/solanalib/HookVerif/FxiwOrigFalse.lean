@@ -15,7 +15,7 @@ import HookVerif.FxiwWitnessSetWallet
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes leNat records recordOffset instrDataOffset serialize slotOf Frame
-  TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE CryptoPrimitives
+  TxState Profile Account Pubkey MM_INPUT_START CryptoPrimitives
   findProgramAddressBytes createProgramAddressBytes isZeroed)
 
 /-- With every point on the curve, no program address exists. -/

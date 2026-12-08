@@ -16,11 +16,22 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 
 ## Statement changes
 
-(none yet)
+- `getRentExemptMinimum_mainnet_accepts` (Rent): new hypothesis `s.stackSp.toNat % 8 = 0`.
+  Upstream `sysGetRent` aborts on a misaligned buffer. `getRentExemptMinimum_ok` and
+  `getRentExemptMinimum_mainnet` keep their statements (an abort is not `ok`).
+- Rent fields keep their names as abbreviations of `s.rent.*` (`PdaModel`), so statements
+  mentioning `s.rentLamportsPerByte` / `s.rentExemptionThreshold` are unchanged.
 
 ## Dropped or false theorems
 
-(none yet)
+- `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of
+  returning `1`. Replaced by `ErrKeeps.sha256` (an abort leaves the state unchanged), which is all
+  `StackOnly.sha256` needed. `StackOnly.sha256` keeps its statement.
+
+## Other edits
+
+- `MAX_PERMITTED_DATA_INCREASE` is now also defined by upstream lean-svm; files that meant
+  Solanalib's constant now name it in full.
 
 ## Status
 

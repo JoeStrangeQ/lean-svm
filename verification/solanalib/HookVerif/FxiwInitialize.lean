@@ -15,7 +15,7 @@ import HookVerif.ChecksSol
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes leNat records recordOffset instrDataOffset serialize slotOf Frame
-  TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE CryptoPrimitives
+  TxState Profile Account Pubkey MM_INPUT_START CryptoPrimitives
   findProgramAddressBytes)
 
 theorem fxiw_dispatch_init (p : Profile) (ts : TxState) (f : Frame) :

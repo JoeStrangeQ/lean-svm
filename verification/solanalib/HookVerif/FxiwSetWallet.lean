@@ -15,7 +15,7 @@ import HookVerif.ChecksPdaWallet
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes leNat records recordOffset instrDataOffset serialize slotOf Frame
-  TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE CryptoPrimitives
+  TxState Profile Account Pubkey MM_INPUT_START CryptoPrimitives
   findProgramAddressBytes)
 
 section
@@ -33,11 +33,11 @@ theorem fxiw_sep {j k : Nat} (hj : j < f.accounts.length) (hk : k < f.accounts.l
   · have a := rb_next_after (p := p) (ts := ts) hj sj
     have b := rb_recordOffset_mono (p := p) (ts := ts) (f := f) (j := j + 1) (k := k)
       (by omega) (by omega)
-    unfold MAX_PERMITTED_DATA_INCREASE at a; omega
+    unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at a; omega
   · have a := rb_next_after (p := p) (ts := ts) hk sk
     have b := rb_recordOffset_mono (p := p) (ts := ts) (f := f) (j := k + 1) (k := j)
       (by omega) (by omega)
-    unfold MAX_PERMITTED_DATA_INCREASE at a; omega
+    unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at a; omega
 
 /-- A full record ends before the instruction data. -/
 theorem fxiw_before_ix {j : Nat} (hj : j < f.accounts.length)
@@ -48,7 +48,7 @@ theorem fxiw_before_ix {j : Nat} (hj : j < f.accounts.length)
   have b := rb_recordOffset_mono (p := p) (ts := ts) (f := f) (j := j + 1)
     (k := f.accounts.length) (by omega) (Nat.le_refl _)
   have c := recordOffset_all p ts f
-  unfold MAX_PERMITTED_DATA_INCREASE at a; omega
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at a; omega
 
 end
 

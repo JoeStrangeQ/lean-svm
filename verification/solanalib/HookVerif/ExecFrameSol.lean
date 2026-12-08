@@ -9,7 +9,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 /-- Every input byte is off the stack. -/

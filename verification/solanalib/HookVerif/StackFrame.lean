@@ -84,8 +84,14 @@ theorem StackOnly.storeU8 {k : Nat} (p o : UInt64) (v : UInt8)
     StackOnly k (storeU8 p o v) :=
   .of_writesIn (WritesIn.storeU8 p o v h) (.of_noFail (NoFail.storeU8 p o v))
 
-theorem NoFail.sha256 (v l out : UInt64) : NoFail (LeanSVM.sha256 v l out) :=
-  ⟨fun s => by unfold LeanSVM.sha256 sysSha256; split <;> exact ⟨_, _, rfl⟩⟩
+/-- Upstream `sysSha256` aborts on bad arguments (it used to return `1`), so it is not `NoFail`;
+an abort leaves the state unchanged. -/
+theorem ErrKeeps.sha256 (v l out : UInt64) : ErrKeeps (LeanSVM.sha256 v l out) :=
+  ⟨fun s c t h => by
+    unfold LeanSVM.sha256 sysSha256 at h
+    split at h
+    · cases h; rfl
+    · cases h⟩
 
 theorem NoFail.tryFind (arr n prog out bump : UInt64) :
     NoFail (tryFindProgramAddress arr n prog out bump) :=
@@ -93,12 +99,20 @@ theorem NoFail.tryFind (arr n prog out bump : UInt64) :
     unfold tryFindProgramAddress sysTryFindProgramAddress
     split
     · exact ⟨_, _, rfl⟩
-    · split <;> exact ⟨_, _, rfl⟩⟩
+    · generalize decodeSignerSeedGroup s.mem arr n.toNat = d
+      cases d with
+      | none => exact ⟨_, _, rfl⟩
+      | some sb =>
+        simp only [tryFindPdaDecoded]
+        generalize tryFindPda sb (s.readBytes prog 32) = r
+        cases r with
+        | none => exact ⟨_, _, rfl⟩
+        | some p => obtain ⟨_, _⟩ := p; exact ⟨_, _, rfl⟩⟩
 
 theorem StackOnly.sha256 {k : Nat} (v l out : UInt64)
     (h : STACK_LO ≤ out.toNat ∧ out.toNat + 32 ≤ STACK_HI) :
     StackOnly k (LeanSVM.sha256 v l out) :=
-  .of_writesIn (WritesIn.sha256 v l out h (by decide)) (.of_noFail (NoFail.sha256 v l out))
+  .of_writesIn (WritesIn.sha256 v l out h (by decide)) (ErrKeeps.sha256 v l out)
 
 theorem StackOnly.tryFind {k : Nat} (arr n prog out bump : UInt64)
     (h : STACK_LO ≤ out.toNat ∧ out.toNat + 32 ≤ STACK_HI)
