@@ -1182,15 +1182,13 @@ fn test_real_world() {
 
 /// Runs every suite; returns the number of traced transactions per suite.
 // ---------------------------------------------------------------------------------
-// System-callee model check: payers Agave rejects but lean-svm's built-in callee accepts
+// System-callee model check: payers Agave rejects
 // ---------------------------------------------------------------------------------
 
-/// lean-svm's built-in CPI callee (`defaultCpiHandler`) accepts a System `Transfer` from any
-/// writable account with enough lamports. Agave also requires `from` to hold no data and to be
-/// owned by the System program (Lean: `HookVerif.SysModel.div_transfer_from_has_data`,
-/// `div_transfer_from_not_system`). The hook checks neither for its payer, so these
-/// `Initialize`s fail on chain where the Lean model with the built-in callee predicts success.
-/// The transaction fails, so nothing is written.
+/// Agave rejects a System `Transfer` whose `from` holds data or is not owned by the System
+/// program. lean-svm's built-in CPI callee (`defaultCpiHandler`) makes the same checks
+/// (Lean: `HookVerif.rej_transfer_from_has_data`, `rej_transfer_from_not_system`). The hook
+/// checks neither for its payer, so these `Initialize`s fail. Nothing is written.
 fn test_system_model_payer() {
     let mut w = world(&[], 0, 1_000);
     let ma = w.mint_auth.insecure_clone();
@@ -1207,12 +1205,12 @@ fn test_system_model_payer() {
         let ix = init_ix(w.hook, mint, &p, ma.pubkey(), odd.pubkey(), 0, 0, 10, w.cfg_auth.pubkey());
         let e = expect_clean_err(send(&mut w.svm, &payer, &[&ma, &odd], &[ix]), label);
         assert!(w.svm.get_account(&p.config).map_or(true, |a| a.data.is_empty() && a.owner == SYSTEM_PROGRAM_ID), "{label}: config was created");
-        say!("  [model gap] {label}: Agave rejects Initialize ({e}); lean-svm's built-in System callee accepts the payer Transfer");
+        say!("  {label}: Agave rejects Initialize ({e}), as lean-svm's built-in System callee does");
         // Control: the same mint initializes with a plain System payer.
         let ix = init_ix(w.hook, mint, &p, ma.pubkey(), payer.pubkey(), 0, 0, 10, w.cfg_auth.pubkey());
         send(&mut w.svm, &payer, &[&ma], &[ix]).expect("control: init with a plain payer");
     }
-    say!("[PASS] SystemModel  | payer with data / foreign owner: Agave rejects the hook's top-up Transfer (lean-svm's built-in callee would accept)");
+    say!("[PASS] SystemModel  | payer with data / foreign owner: Agave rejects the hook's top-up Transfer, like lean-svm's built-in callee");
 }
 
 fn run_suites(cus: &mut Vec<(&'static str, u64)>) -> Vec<(&'static str, usize)> {
