@@ -84,19 +84,9 @@ theorem initialize_ok_pda (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (
   rw [hsp] at g18
   simp only [UInt64.reduceAnd, UInt64.reduceSub, UInt64.reduceAdd] at g18
   rw [init_stores] at g18
-  cases f1 : (initSeeds { s with stackSp := 0x200000EC0 } (AccountView.keyPtr (nxt s a0))).findBump
-      0x200000ED8 2 progId 255 with
-  | none => rw [findPda_bind_none (by decide) (initSeeds_lensV _ _) f1] at g18; exact absurd g18 err_ne_ok
-  | some x1 =>
-  obtain ⟨hh1, b1⟩ := x1
-  rw [findPda_bind_some (by decide) (initSeeds_lensV _ _) f1] at g18
+  obtain ⟨-, ok_f1, hh1, b1, f1, g18⟩ := findPda_bind_ok g18 (by decide)
   have l1 := findBump_len 255 _ _ f1
-  cases f2 : (((initSeeds { s with stackSp := 0x200000EC0 } (AccountView.keyPtr (nxt s a0))).writeBytes
-      0x200000F40 hh1).writeU8 0x200000F60 b1).findBump 0x200000F10 2 progId 255 with
-  | none => rw [findPda_bind_none (by decide) (initSeeds_lensC _ _ _ _ l1) f2] at g18; exact absurd g18 err_ne_ok
-  | some x2 =>
-  obtain ⟨hh2, b2⟩ := x2
-  rw [findPda_bind_some (by decide) (initSeeds_lensC _ _ _ _ l1) f2] at g18
+  obtain ⟨-, ok_f2, hh2, b2, f2, g18⟩ := findPda_bind_ok g18 (by decide)
   by_cases kv : keyEq (((((initSeeds { s with stackSp := 0x200000EC0 }
       (AccountView.keyPtr (nxt s a0))).writeBytes 0x200000F40 hh1).writeU8 0x200000F60 b1).writeBytes
       0x200000F68 hh2).writeU8 0x200000F88 b2) 0x200000F40 (AccountView.keyPtr a0) = true
@@ -113,8 +103,8 @@ theorem initialize_ok_pda (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (
   exact init_core (s := s) (S1 := initSeeds { s with stackSp := 0x200000EC0 }
     (AccountView.keyPtr (nxt s a0))) (mk := AccountView.keyPtr (nxt s a0)) (prog := progId)
     (v := AccountView.keyPtr a0) (c := AccountView.keyPtr (nxt s (nxt s (nxt s (nxt s a0)))))
-    ((agree_sp s 0x200000EC0).trans (initSeeds_agree _ _)) (initSeeds_curve _ _) w0 w1 w2 w3 w4 w5
-    w6 w7 lv lc (initSeeds_lensV _ _) f1 rfl (initSeeds_lensC _ _ _ _ l1) f2 rfl kv kc Rmk Rprog
+    ((agree_sp s 0x200000EC0).trans (initSeeds_agree _ _)) (SvmState.isOnCurve_indep _ _) w0 w1 w2 w3 w4 w5
+    w6 w7 lv lc ok_f1 f1 rfl ok_f2 f2 rfl kv kc Rmk Rprog
     Rv Rc
 
 end HookVerif

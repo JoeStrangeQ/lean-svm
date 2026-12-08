@@ -106,13 +106,7 @@ theorem cf_setWallet_new_ok_frame (a0 : AccountView) (n : UInt64) (progId ixPtr 
   rw [stackAlloc_bind_eq, hsp] at h
   simp only [UInt64.reduceAnd, UInt64.reduceSub, UInt64.reduceAdd] at h
   rw [wallet_stores] at h
-  cases f : (walletBuf { s with stackSp := 0x200000F80 } (AccountView.dataPtr a0 + 16)
-      (ixPtr + 8)).findBump 0x200000F80 3 progId 255 with
-  | none => rw [findPda_bind_none (by decide) (walletBuf_lens _ _ _) f] at h
-            exact absurd h err_ne_ok
-  | some x =>
-  obtain ⟨hh, bb⟩ := x
-  rw [findPda_bind_some (by decide) (walletBuf_lens _ _ _) f] at h
+  obtain ⟨-, ok_f, hh, bb, f, h⟩ := findPda_bind_ok h (by decide)
   have hl : hh.length = 32 := findBump_len _ _ _ f
   generalize hS2 : ((walletBuf { s with stackSp := 0x200000F80 } (AccountView.dataPtr a0 + 16)
       (ixPtr + 8)).writeBytes 0x200000FC8 hh).writeU8 0x200000FE8 bb = S2 at h

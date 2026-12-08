@@ -71,18 +71,12 @@ theorem setWallet_ok_pda (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (i
   rw [hsp] at g14
   simp only [UInt64.reduceAnd, UInt64.reduceSub, UInt64.reduceAdd] at g14
   rw [wallet_stores] at g14
-  cases f : (walletBuf { s with stackSp := 0x200000F80 } (AccountView.dataPtr a0 + 16)
-      (ixPtr + 8)).findBump 0x200000F80 3 progId 255 with
-  | none => rw [findPda_bind_none (by decide) (walletBuf_lens _ _ _) f] at g14
-            exact absurd g14 err_ne_ok
-  | some x =>
-  obtain ⟨hh, bb⟩ := x
-  rw [findPda_bind_some (by decide) (walletBuf_lens _ _ _) f] at g14
+  obtain ⟨-, ok_f, hh, bb, f, g14⟩ := findPda_bind_ok g14 (by decide)
   by_cases ke : keyEq (((walletBuf { s with stackSp := 0x200000F80 } (AccountView.dataPtr a0 + 16)
       (ixPtr + 8)).writeBytes 0x200000FC8 hh).writeU8 0x200000FE8 bb) 0x200000FC8
       (AccountView.keyPtr (nxt s a0)) = true
   case neg => rw [pubkeyEq_require_false ke] at g14; exact absurd g14 err_ne_ok
-  exact wallet_core (s := s) (S0 := { s with stackSp := 0x200000F80 }) (agree_sp' s _) rfl f rfl ke
+  exact wallet_core (s := s) (S0 := { s with stackSp := 0x200000F80 }) (agree_sp' s _) (SvmState.isOnCurve_indep _ _) f ok_f rfl ke
     Rmk Rwk Rprog Re
 
 end HookVerif
