@@ -53,12 +53,6 @@ theorem cf_transfer_shape (sys f t : AccountView) (lam : UInt64) (S : SvmState)
   case f7 => rw [(cf_writeU32_bytes _ _ _ (by cpi_disch)).2.2.2]; rfl
   all_goals rfl
 
-theorem cf_aw_lam {pm : UInt64 → UInt8} {info : CpiAccountInfo} {a : UInt64}
-    (hw : info.isWritable = true) (h : (decide (a - info.lamportsPtr < 8)) = true) :
-    cpiAccountWritable pm info a = true := by
-  simp only [cpiAccountWritable, hw]
-  simp only [decide_eq_true_eq] at h; simp [h]
-
 set_option maxHeartbeats 4000000 in
 /-- **System `Transfer` with the built-in callee.** If `systemTransfer sys f t lam` succeeds
 (callee = `defaultCpiHandler`, `sys`'s key all zero, the two lamport fields disjoint), then both
@@ -82,7 +76,7 @@ theorem cf_transfer_ok (sys f t : AccountView) (lam : UInt64) (S T : SvmState)
     cf_transfer_shape sys f t lam S hsp hsp2 Rf Rt
   have hb := sp_sub S.stackSp 200 hsp
   rw [eq] at h
-  obtain ⟨h0, hT⟩ := cf_invoke_ok h
+  obtain ⟨h0, ta, rd, rp, hT⟩ := cf_invoke_ok h
   generalize hB : S.stackSp - 200 = b at *
   simp only [STACK_LO, STACK_HI, OffStackRange] at hsp hsp2 Rf Rt Rs
   simp only [UInt64.reduceToNat] at hb
@@ -100,21 +94,25 @@ theorem cf_transfer_ok (sys f t : AccountView) (lam : UInt64) (S T : SvmState)
   let inv0 : CpiInvocation :=
     { progKeyPtr := sys + 8, metasPtr := memReadU64 s1.mem (b + 8),
       metasLen := memReadU64 s1.mem (b + 16), dataPtr := b + 184, dataLen := 12,
-      infos := [src, dst], seedsPtr := 0, seedsLen := 0 }
-  have hinv : decodeCpiInvocation s1.mem b (b + 72) 2 0 0 = inv0 := by
+      infos := [src, dst], seedsPtr := 0, seedsLen := 0, callerProgramId := s1.callerProgramId,
+      txDataAllocated := s1.txDataAllocated }
+  have hinv : decodeCpiInvocation s1.mem b (b + 72) 2 0 0 s1.callerProgramId
+      s1.txDataAllocated = inv0 := by
     simp only [decodeCpiInvocation, decodeCpiInfos, f1, f2, f3, f9, f10, f11, f12,
       show (2 : UInt64).toNat = 2 from rfl, src, dst, inv0]
   rw [hinv, hc, hcpi] at h0 hT
   have hk : CfSysKey s1.mem (sys + 8) := cf_sysKey_of ag hsys (by omega) (by omega)
   have hop : memReadU32 s1.mem (b + 184) = 2 := by
     rw [cf_memReadU32_of _ _ _ _ _ _ f4 f5 f6 f7]; rfl
-  obtain ⟨hws, hwd, hle, hpm, hnw⟩ :=
-    cf_default_transfer (inv := inv0) (src := src) (dst := dst) (rest := []) hk rfl hop rfl h0
-  simp only [inv0, f8] at hle hpm hnw
-  rw [hpm] at hT
-  subst hT
   have e72 : (f + 72).toNat = f.toNat + 72 := by simp only [UInt64.toNat_add]; cpi_disch
   have t72 : (t + 72).toNat = t.toNat + 72 := by simp only [UInt64.toNat_add]; cpi_disch
+  obtain ⟨hws, hwd, hle, hpm, hnw, hcm⟩ :=
+    cf_default_transfer (inv := inv0) (src := src) (dst := dst) (rest := []) hk rfl hop rfl
+      (by simp only [src]; rw [e72]; omega) (by simp only [dst]; rw [t72]; omega)
+      (by unfold SysModel.Apart; simp only [src, dst]; rw [e72, t72]; omega) h0
+  simp only [inv0, f8] at hle hpm hnw hcm
+  rw [hcm, hpm] at hT
+  subst hT
   have fl : memReadU64 s1.mem (f + 72) = S.readU64 (f + 72) :=
     cf_sameOutside_readU64 ag (by omega) (by omega)
   have tl : memReadU64 (memWriteU64 s1.mem (f + 72) (S.readU64 (f + 72) - lam)) (t + 72) =
@@ -138,16 +136,6 @@ theorem cf_transfer_ok (sys f t : AccountView) (lam : UInt64) (S T : SvmState)
     intro x
     simp only [cfTransferMem, src, dst, fl, tl]
     rw [cf_memWriteU64_gen _ _ _ _ (by omega), t72, cf_memWriteU64_gen _ _ _ _ (by omega), e72]
-  have cw : ∀ x : UInt64, ((t.toNat + 72 ≤ x.toNat ∧ x.toNat < t.toNat + 80) ∨
-      (f.toNat + 72 ≤ x.toNat ∧ x.toNat < f.toNat + 80)) →
-      cpiAddrWritable (cfTransferMem s1.mem src dst lam) [src, dst] x = true := by
-    intro x hx
-    simp only [cpiAddrWritable, List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true]
-    rcases hx with hx | hx
-    · exact Or.inr (cf_aw_lam (by simpa [dst] using hwd')
-        (by simp only [dst]; exact cf_sub_lt (by rw [t72]; omega) (by rw [t72]; simp; omega)))
-    · exact Or.inl (cf_aw_lam (by simpa [src] using hws')
-        (by simp only [src]; exact cf_sub_lt (by rw [e72]; omega) (by rw [e72]; simp; omega)))
   have hnw' : (S.readU64 (t + 72)).toNat + lam.toNat < 2 ^ 64 := by
     rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_add] at hnw
     have := (S.readU64 (t + 72)).toNat_lt
@@ -160,22 +148,18 @@ theorem cf_transfer_ok (sys f t : AccountView) (lam : UInt64) (S T : SvmState)
   refine ⟨hsp1, ⟨by simp [hc, hcpi], r1, r2⟩, hws', hwd', hle, hnw', ?_, ?_, ?_⟩
   · intro x hx o1 o2
     simp only [OffStack, STACK_LO, STACK_HI] at hx
-    show cfCommit s1.mem _ _ x = _
-    have hp : cfTransferMem s1.mem src dst lam x = s1.mem x := by
-      rw [pm_eq, if_neg (by omega), if_neg (by omega)]
-    have hs : s1.mem x = S.mem x := ag x (by omega)
-    unfold cfCommit; split <;> rw [← hs] <;> first | exact hp | rfl
+    show cfTransferMem s1.mem src dst lam x = _
+    rw [pm_eq, if_neg (by omega), if_neg (by omega)]
+    exact ag x (by omega)
   · apply readU64_of_bytes _ _ _ (by omega)
     intro q h1 h2
     rw [e72] at h1 h2
-    show cfCommit s1.mem _ _ q = _
-    unfold cfCommit
-    rw [if_pos (cw q (Or.inr ⟨h1, h2⟩)), pm_eq, if_neg (by omega), if_pos ⟨h1, h2⟩, e72]
+    show cfTransferMem s1.mem src dst lam q = _
+    rw [pm_eq, if_neg (by omega), if_pos ⟨h1, h2⟩, e72]
   · apply readU64_of_bytes _ _ _ (by omega)
     intro q h1 h2
     rw [t72] at h1 h2
-    show cfCommit s1.mem _ _ q = _
-    unfold cfCommit
-    rw [if_pos (cw q (Or.inl ⟨h1, h2⟩)), pm_eq, if_pos ⟨h1, h2⟩, t72]
+    show cfTransferMem s1.mem src dst lam q = _
+    rw [pm_eq, if_pos ⟨h1, h2⟩, t72]
 
 end HookVerif
