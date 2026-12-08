@@ -270,7 +270,7 @@ lake build                                   # all proofs
 rm -rf .lake/build && lake build HookVerifAudit   # fails unless only the 3 standard axioms are used
 ```
 
-A clean `lake build HookVerifAudit` checks DECLCOUNT `HookVerif` declarations (about 16
+A clean `lake build HookVerifAudit` checks 1,542 `HookVerif` declarations (about 16
 minutes on one machine).
 
 ## Notes
