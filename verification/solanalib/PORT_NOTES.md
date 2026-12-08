@@ -127,4 +127,8 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
   over 5 minutes per use in the kernel; with byte lists the module builds in about 8 minutes.
 - Builds: `lake build HookVerif HookVerifAudit` passes in full (441 jobs; axiom audit: 1542
   declarations, only `propext`, `Classical.choice`, `Quot.sound`).
-- The READMEs pin the rebuilt 16,640-byte hook binary. Next: `verification/sbpf/run-corpus.sh`.
+- The READMEs pin the rebuilt 16,640-byte hook binary.
+- `verification/sbpf`: `Diff.lean` and `raw-vm` model upstream's PDA search (real curve test) and
+  CPI privilege check. `run-raw-vm.sh`: 10/10 same in all three. `run-corpus.sh 2000 20261201
+  100`: Lean 1384 ok / 616 fail; solana-sbpf differs on 3 (the known out-of-region aborts);
+  model 100/100 same. The model side's `sol_sha256` does not model upstream's argument abort.

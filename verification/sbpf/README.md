@@ -50,30 +50,32 @@ Compared: exit code and every byte of the input region after the run.
 
 | Input | Exit code | Instructions | Result |
 | --- | --- | --- | --- |
-| Execute shape 0, allowed | 0 | 646 | same in all three |
-| Execute shape 0, paused | 0x7444 | 642 | same |
-| Execute shape 1, limit on, allowed (writes the running total) | 0 | 940 | same |
-| Execute shape 1, over cap | 0x7444 | 922 | same |
+| Execute shape 0, allowed | 0 | 655 | same in all three |
+| Execute shape 0, paused | 0x7444 | 650 | same |
+| Execute shape 1, limit on, allowed (writes the running total) | 0 | 953 | same |
+| Execute shape 1, over cap | 0x7444 | 932 | same |
 | SetConfig, signed | 0 | 182 | same |
 | SetConfig, not signed | 0x800000000 | 122 | same |
-| Execute, Solanalib `serialize` buffer | 0 | 646 | same |
+| Execute, Solanalib `serialize` buffer | 0 | 655 | same |
 | Initialize, shape 0 | 0 | 1312 | same |
 | SetWallet, creates the entry | 0 | 770 | same |
-| UpdateExtraAccountMetaList, shape 0 | 0 | 549 | same |
+| UpdateExtraAccountMetaList, shape 0 | 0 | 554 | same |
 
 The instruction counts of runs 1 and 3 are equal too.
 
 Syscalls are modelled the same way on all three sides (lean-svm's meaning): `sol_sha256`,
 `sol_memset_`, `sol_get_rent_sysvar` (6960 per byte, threshold 1.0), `sol_try_find_program_address`
-with the curve oracle "never on curve", and `sol_invoke_signed_c` as a callee that accepts and
-changes nothing. So the run checks the hook's own code, not the runtime's syscalls or CPIs.
+(bumps 255 down to 1 with the real Ed25519 off-curve test), and `sol_invoke_signed_c` as
+lean-svm's privilege check (PDA signers checked against the program id) followed by a callee
+that accepts and changes nothing. So the run checks the hook's own code and the privileges it
+asks for, not what the System program does.
 
 ## Generated corpus (evidence)
 
 `./run-corpus.sh [N] [SEED] [M]` makes N mutated copies of the ten inputs (1 to 4 bytes set to
 0, 1 or a random value), runs each in the Lean source and in solana-sbpf 0.23, and the first M
 also in Solanalib's model + v3 layer. Run with N = 2000, seed 20261201, M = 100 (reproduced
-on 2026-12-01 with `RUSTUP_TOOLCHAIN=1.97.1 ./run-corpus.sh 2000 20261201 100`; the script
+on 2026-12-08 with `RUSTUP_TOOLCHAIN=1.97.1 ./run-corpus.sh 2000 20261201 100`; the script
 exits 1 because of the 3 differences below):
 
 - Lean: 1384 succeed, 616 fail (all five instructions, both list shapes).
@@ -91,8 +93,8 @@ exits 1 because of the 3 differences below):
   running the 2010-slot program under the v3 layer equals running `entrypoint` under lean-svm
   (with matching memory, including faults), i.e. a verified compiler or per-function
   translation validation. Neither is attempted.
-- The real curve check and real CPIs are not part of the run (see above). LiteSVM covers them
-  end to end in `scripts/build-and-test.sh`, on its own scenarios, not on these bytes.
+- Real CPIs are not part of the run (see above). LiteSVM covers them end to end in
+  `scripts/build-and-test.sh`, on its own scenarios, not on these bytes.
 - The v3 layer reuses Solanalib's ALU, load and store semantics (`.v1` mode). They agree with
   solana-sbpf on these runs; that is the only check of them here.
 
