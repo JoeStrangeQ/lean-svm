@@ -84,6 +84,21 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
   the requested range can use them (`allocate_sim` already assumes `space ≤ 10240`, so there it
   is a weaker hypothesis).
 
+- `cf_invoke_ok` (CfDefaultCpi): the state after the call is now `{ s with mem := commit,
+  txDataAllocated, returnData, returnDataProgramId }` (upstream updates those too), given as an
+  existential. `cfCommit` is upstream's write-window writeback. `cf_default_transfer`,
+  `cf_default_allocate`, `cf_default_assign` add the range/disjointness hypotheses of the
+  `SysModelLean` closed forms and also conclude that the commit keeps the whole proposal.
+- `cf_default_assign`: on accept, either the owner already equals the request (upstream's no-op
+  path, memory unchanged) or `acc` is writable and the owner bytes are copied. The writable
+  conclusion holds only in the second case.
+- `cf_assign_ok` (CfAssign): drops the conclusion `S.mem (pda + 2) ≠ 0` (account writable),
+  false on the no-op path. No caller used it; `cf_alloc_ok` still gives it for the account.
+- `allocate_gives_assignPre` (SysModelHook) → `allocate_gives_assign`: concludes the
+  Solanalib-side facts `assign_sim` now reads (signer, System owner, zeroed data, owner ≠
+  request) instead of the removed `AssignPre`. `control_assignPre_needs_zero` →
+  `control_assign_needs_zero` (the zeroed-data fact fails without `Allocate`).
+
 ## Dropped or false theorems
 
 - `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of
@@ -100,4 +115,4 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 - Witnesses (`WitnessInit`): the derived keys now use the canonical bumps under the Ed25519
   test (validation 251, config 255, wallet 252, found by `#eval tryFindPda`), and the witness
   states set `callerProgramId := wProg` (upstream checks PDA signers against the caller).
-- Builds: everything up to `SysModelWitness`. Next: `BrSysWords`, `CfDefaultCpi`, then the rest of the full build.
+- Builds: everything up to `SysModelWitness`, `BrSysWords`, `SysModelHook`, `Cf*` through `CfCreatePda`. Next: the rest of the full build.
