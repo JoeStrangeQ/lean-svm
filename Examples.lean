@@ -9,3 +9,5 @@ import Examples.BondingCurve
 import Examples.CompilerRegression
 import Examples.CertifiedCounter
 import Examples.PdaReturnData
+import Examples.TransferHook
+import Examples.HookedTransfer
