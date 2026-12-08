@@ -5,7 +5,8 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here"
-so="$here/../../build/transfer_hook.so"
+# HOOK_SO selects another binary, e.g. HOOK_SO=build/transfer_hook.cert.so (repo-relative).
+so="$here/../../${HOOK_SO:-build/transfer_hook.so}"
 out="${CASES_DIR:-$(mktemp -d)}"
 target="${RAW_VM_TARGET:-$(mktemp -d)}"
 lake build hook-sbpf-diff >/dev/null

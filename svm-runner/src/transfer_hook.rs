@@ -62,9 +62,16 @@ static ADDR_NEXT: AtomicU64 = AtomicU64::new(1);
 static RUST_RUN: AtomicBool = AtomicBool::new(false);
 static TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The Lean hook binary under `build/`: `transfer_hook.so`, or the file named by `HOOK_SO`
+/// (for example `HOOK_SO=transfer_hook.cert.so` for the `--certify` build).
+fn lean_hook_so() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| std::env::var("HOOK_SO").unwrap_or_else(|_| "transfer_hook.so".into()))
+}
+
 /// The hook binary under test (`Examples.TransferHook` or its `#![no_std]` Rust twin).
 fn hook_so() -> &'static str {
-    if RUST_RUN.load(Ordering::Relaxed) { "rust/rust_transfer_hook.so" } else { "transfer_hook.so" }
+    if RUST_RUN.load(Ordering::Relaxed) { "rust/rust_transfer_hook.so" } else { lean_hook_so() }
 }
 
 /// Deterministic, resettable unique addresses (identical across the Lean and Rust runs).
@@ -1251,7 +1258,7 @@ pub fn run() {
     assert_eq!(lean_t.len(), rust_t.len(), "Lean/Rust trace lengths differ");
     let (lc, rc) = (&runs[0].0, &runs[1].0);
     let get = |c: &Vec<(&str, u64)>, k: &str| c.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
-    let (lean_so, rust_so) = (load_so("transfer_hook.so").len(), load_so("rust/rust_transfer_hook.so").len());
+    let (lean_so, rust_so) = (load_so(lean_hook_so()).len(), load_so("rust/rust_transfer_hook.so").len());
     println!("[PASS] TransferHook | .so = {:>6} B | CUs: init={}, update={}/{}, setConfig={}, setWallet={}, execute={}/{} (T22 transfer incl. hook: {}/{})",
         lean_so, get(lc, "init"), get(lc, "update 0->1 (grow)"), get(lc, "update 1->0 (shrink)"),
         get(lc, "setConfig"), get(lc, "setWallet (create)"), get(lc, "execute (shape 0)"), get(lc, "execute (shape 1, all rules on)"),
