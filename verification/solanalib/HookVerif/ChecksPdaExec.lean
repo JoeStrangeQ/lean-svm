@@ -27,7 +27,7 @@ theorem misses_of_off {p : UInt64} {n : Nat} (h : OffStackRange p n) : Misses PM
 /-- The preimage of the validation address, read from memory. -/
 def valPreimage (s : SvmState) (mint config progId : UInt64) : List UInt8 :=
   ascii "extra-account-metas" ++ s.readBytes (mint + 8) 32 ++ s.readBytes (config + 88 + 6) 1 ++
-    s.readBytes progId 32 ++ pdaMarker
+    s.readBytes progId 32 ++ pdaMarkerBytes
 
 set_option maxHeartbeats 4000000 in
 /-- **Execute accepts only the derived validation account.** If `handleExecute` returns ok,
