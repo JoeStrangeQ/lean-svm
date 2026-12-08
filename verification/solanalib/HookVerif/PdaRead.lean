@@ -12,11 +12,12 @@ theorem storeU64_bind {β : Type} (p o v : UInt64) (f : Unit → SolanaM β) (s 
     (storeU64 p o v >>= f) s = f () (s.writeU64 (p + o) v) := rfl
 
 theorem sha256_bind {β : Type} (vp vl rp : UInt64) (f : UInt64 → SolanaM β) (s : SvmState)
-    (hr : rp ≠ 0) (hv : vp ≠ 0) (hl : vl ≤ 20000) :
+    (hr : rp ≠ 0) (hv : vp ≠ 0) (ha : vp.toNat % 8 = 0) (hl : vl ≤ 20000) :
     (LeanSVM.sha256 vp vl rp >>= f) s =
       f 0 (s.writeBytes rp (Sha256.hash (s.readSliceVec vp vl.toNat))) := by
-  have c : (rp == 0 || (vl != 0 && vp == 0) || decide (vl > 20000)) = false := by
-    simp [hr, hv, UInt64.not_lt.mpr hl]
+  have c : (rp == 0 || (vl != 0 && (vp == 0 || vp.toNat % 8 != 0)) || decide (vl > 20000)) =
+      false := by
+    simp [hr, hv, ha, UInt64.not_lt.mpr hl]
   simp only [LeanSVM.sha256, sysSha256, c, Bind.bind, SolanaM.bind]
   rfl
 
@@ -63,12 +64,12 @@ theorem pm_core {s S X : SvmState} {e lit len key bump prog : UInt64}
     (d4 : S.readU64 0x200000F80 = bump) (d5 : S.readU64 0x200000F88 = 1)
     (d6 : S.readU64 0x200000F90 = prog) (d7 : S.readU64 0x200000F98 = 32)
     (d8 : S.readU64 0x200000FA0 = 0x200000FB0) (d9 : S.readU64 0x200000FA8 = 21)
-    (hm : S.readBytes 0x200000FB0 21 = pdaMarker)
+    (hm : S.readBytes 0x200000FB0 21 = pdaMarkerBytes)
     (hlit : Misses PM_LO PM_HI lit len.toNat) (hkey : Misses PM_LO PM_HI key 32)
     (hbump : Misses PM_LO PM_HI bump 1) (hprog : Misses PM_LO PM_HI prog 32)
     (he : Misses PM_LO PM_HI e 32) :
     s.readBytes e 32 = Sha256.hash (s.readBytes lit len.toNat ++ s.readBytes key 32 ++
-      s.readBytes bump 1 ++ s.readBytes prog 32 ++ pdaMarker) := by
+      s.readBytes bump 1 ++ s.readBytes prog 32 ++ pdaMarkerBytes) := by
   subst hX
   have hb := keyEq_bytes hk
   have hl := Sha256.hash_length (S.readSliceVec 0x200000F60 (UInt64.toNat 5))
@@ -99,12 +100,12 @@ theorem pdaMatches3_spec {e lit len key bump prog : Ptr} {s t : SvmState}
     (hbump : Misses PM_LO PM_HI bump 1) (hprog : Misses PM_LO PM_HI prog 32)
     (he : Misses PM_LO PM_HI e 32) :
     s.readBytes e 32 = Sha256.hash (s.readBytes lit len.toNat ++ s.readBytes key 32 ++
-      s.readBytes bump 1 ++ s.readBytes prog 32 ++ pdaMarker) := by
+      s.readBytes bump 1 ++ s.readBytes prog 32 ++ pdaMarkerBytes) := by
   unfold pdaMatches3 at h
   have h1 := stackAlloc_bind_ok _ _ _ _ _ h
   rw [aligned136, hsp] at h1
   simp only [storeU64_bind, UInt64.reduceSub, UInt64.reduceAdd] at h1
-  rw [sha256_bind _ _ _ _ _ (by decide) (by decide) (by decide)] at h1
+  rw [sha256_bind _ _ _ _ _ (by decide) (by decide) (by decide) (by decide)] at h1
   obtain ⟨_, h1⟩ := require_bind_ok h1
   rw [pubkeyEq_eq] at h1
   injection h1 with hk ht

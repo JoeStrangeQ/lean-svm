@@ -638,7 +638,7 @@ theorem skipAccounts_walk (hL : Loaded s (serialize .v1 p ts f)) (hn : f.account
         .ok (inAt (recordOffset .v1 p ts f f.accounts.length)) s := by
   intro k
   induction k with
-  | zero => intro _; rw [Input.skipAccounts]; simp; rfl
+  | zero => intro _; rw [Input.skipAccounts]; simp
   | succ k ih =>
     intro hk
     rw [Input.skipAccounts]
