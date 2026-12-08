@@ -73,6 +73,12 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
   budget; `hbud` is lean-svm's). `assign_sim` assumes the request changes the owner on both
   sides (`hne`, `hown`) instead of `w ≠ systemProgram`.
 
+- `SysModelWitness`: witnesses now carry a `SolAccountMeta` table (upstream takes signer and
+  writable flags from it). The divergences `div_*` ("lean-svm accepts, Solanalib rejects")
+  are false upstream, because lean-svm now makes those checks; they become `rej_*` (both
+  reject when the lean-svm request has the same field change). `div_assign_noop_readonly`
+  becomes `agree_assign_noop_readonly` (both accept the no-op).
+
 ## Dropped or false theorems
 
 - `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of
@@ -89,3 +95,4 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 - Witnesses (`WitnessInit`): the derived keys now use the canonical bumps under the Ed25519
   test (validation 251, config 255, wallet 252, found by `#eval tryFindPda`), and the witness
   states set `callerProgramId := wProg` (upstream checks PDA signers against the caller).
+- Builds: everything up to `SysModelWitness`. Next: `BrSysWords`, `CfDefaultCpi`, then the rest of the full build.
