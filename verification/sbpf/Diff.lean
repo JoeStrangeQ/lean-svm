@@ -14,9 +14,11 @@ every byte of the input region after the run.
 
 Syscalls modelled (same meaning as lean-svm's intrinsics): `sol_sha256`, `sol_memset_`,
 `sol_get_rent_sysvar` (6960 lamports per byte, threshold 1.0, burn 50: lean-svm's defaults),
-`sol_try_find_program_address` (curve oracle: "never on curve", lean-svm's default).
-`sol_invoke_signed_c`: the callee accepts every call and changes nothing, on both sides (Lean:
-`cpiHandler := HookVerif.okCpi`). So CPI effects are not compared, only the hook's own code.
+`sol_try_find_program_address` (lean-svm's `tryFindPda`: bumps 255 down to 1, real Ed25519
+off-curve test). `sol_invoke_signed_c`: lean-svm's privilege check (`cpiPrivilegesValid`, PDA
+signers checked against the program id, the last 32 input bytes), then a callee that accepts
+every call and changes nothing, on both sides (Lean: `cpiHandler := HookVerif.okCpi`). So CPI
+effects are not compared, only the hook's own code and the privileges it asks for.
 -/
 
 open Solanalib.SBPF HookSbpf
@@ -60,9 +62,18 @@ def slices (m : Mem) (p n : Nat) : Except String (List UInt8) := do
     out := out ++ (← rdBytes m ptr len)
   return out
 
-def pdaMarkerBytes : List UInt8 := LeanSVM.pdaMarker
+def pdaMarkerBytes : List UInt8 := LeanSVM.pdaMarkerBytes
 
-def sysImpl : Syscalls := fun h =>
+/-- Solanalib's memory as lean-svm's byte map (unmapped bytes read as 0). -/
+def memFn (m : Mem) (a : UInt64) : UInt8 :=
+  match m (BitVec.ofNat 64 a.toNat) with
+  | some b => UInt8.ofNat b.toNat
+  | none => 0
+
+/-- The program id: the last 32 bytes of the serialized input. -/
+def progIdOf (inp : List UInt8) : List UInt8 := inp.drop (inp.length - 32)
+
+def sysImpl (callerProg : List UInt8) : Syscalls := fun h =>
   if h = 0x11f49d86 then -- sol_sha256(vals, len, out)
     some fun rs m => do
       let msg ← slices m (regN rs .br1) (regN rs .br2)
@@ -79,16 +90,28 @@ def sysImpl : Syscalls := fun h =>
       return (0, m')
   else if h = 0x48504a38 then -- sol_try_find_program_address(seeds, n, prog, out, bump)
     some fun rs m => do
-      let n := regN rs .br2
-      let seeds ← slices m (regN rs .br1) n
-      let prog ← rdBytes m (regN rs .br3) 32
-      -- curve oracle "never on curve": the first candidate, bump 255, is taken
-      let hsh := LeanSVM.Sha256.hash (seeds ++ [255] ++ prog ++ pdaMarkerBytes)
-      let m1 ← wrBytes m (regN rs .br4) hsh
-      let m2 ← wrBytes m1 (regN rs .br5) [255]
-      return (0, m2)
-  else if h = 0xa22b9c85 then -- sol_invoke_signed_c: a callee that accepts and changes nothing
-    some fun _ m => .ok (0, m)
+      let sp := regN rs .br1; let n := regN rs .br2; let pp := regN rs .br3
+      let out := regN rs .br4; let bp := regN rs .br5
+      if out == 0 || bp == 0 || pp == 0 || n ≥ 16 || (n != 0 && sp == 0) ||
+          (out ≤ bp && bp < out + 32) then return (1, m)
+      match LeanSVM.decodeSignerSeedGroup (memFn m) (UInt64.ofNat sp) n with
+      | none => return (1, m)
+      | some seeds =>
+        let prog ← rdBytes m pp 32
+        match LeanSVM.tryFindPda seeds prog with
+        | none => return (1, m)
+        | some (hsh, bump) =>
+          let m1 ← wrBytes m bp [bump]
+          let m2 ← wrBytes m1 out hsh
+          return (0, m2)
+  else if h = 0xa22b9c85 then -- sol_invoke_signed_c(ix, infos, n, seeds, seedsLen)
+    some fun rs m => do
+      let ix := regN rs .br1; let ip := regN rs .br2; let il := regN rs .br3
+      if ix == 0 || (il != 0 && ip == 0) || il > 255 then return (1, m)
+      let inv := LeanSVM.decodeCpiInvocation (memFn m) (UInt64.ofNat ix) (UInt64.ofNat ip)
+        (UInt64.ofNat il) (UInt64.ofNat (regN rs .br4)) (UInt64.ofNat (regN rs .br5)) callerProg
+      -- privilege check, then a callee that accepts and changes nothing
+      return (if LeanSVM.cpiPrivilegesValid (memFn m) inv then 0 else 1, m)
   else none
 
 /-! ### Inputs and the Lean side -/
@@ -130,8 +153,9 @@ def inputMem (inp : Array UInt8) (a : UInt64) : UInt8 :=
   else 0
 
 def leanRun (inp : List UInt8) (cpi : Bool) : Nat × (Nat → UInt8) :=
-  let s : LeanSVM.SvmState := if cpi then { mem := inputMem inp.toArray, cpiHandler := HookVerif.okCpi }
-    else { mem := inputMem inp.toArray }
+  let s : LeanSVM.SvmState := if cpi then
+      { mem := inputMem inp.toArray, cpiHandler := HookVerif.okCpi, callerProgramId := progIdOf inp }
+    else { mem := inputMem inp.toArray, callerProgramId := progIdOf inp }
   match Examples.TransferHook.entrypoint 0x400000000 s with
   | .ok _ t => (0, fun i => t.mem (UInt64.ofNat (0x400000000 + i)))
   | .err c t => (c.toNat, fun i => t.mem (UInt64.ofNat (0x400000000 + i)))
@@ -183,7 +207,7 @@ def modelCheck (so dir : String) (n : Nat) : IO UInt32 := do
     let inp := (← IO.FS.readBinFile s!"{dir}/g{i}.bin").toList
     let want := (← IO.FS.readBinFile s!"{dir}/g{i}.out").toList
     let lc := (← IO.FS.readFile s!"{dir}/g{i}.r0").toNat!
-    match start3 sysImpl prog 200000 (memOfInput inp) with
+    match start3 (sysImpl (progIdOf inp)) prog 200000 (memOfInput inp) with
     | .fault msg pc _ => IO.println s!"g{i}: model fault {msg} at pc={pc}"; bad := bad + 1
     | .done r0 m _ =>
       let same := r0.toNat == lc && (List.range inp.length).all fun j =>
@@ -217,7 +241,7 @@ def main (args : List String) : IO UInt32 := do
       IO.FS.writeFile s!"{dir}/case{idx}.r0" s!"{lc}"
       IO.FS.writeFile s!"{dir}/case{idx}.cpi" s!"{c.okCpi}"
     idx := idx + 1
-    match start3 sysImpl prog 200000 (memOfInput c.input) with
+    match start3 (sysImpl (progIdOf c.input)) prog 200000 (memOfInput c.input) with
     | .fault msg pc n =>
       IO.println s!"[model fault] {c.name}: {msg} at pc={pc} after {n} steps; Lean exit {hex lc}"
       bad := bad + 1
