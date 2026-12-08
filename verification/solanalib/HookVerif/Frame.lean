@@ -369,7 +369,7 @@ theorem WritesIn.sha256 {lo hi : Nat} (v l out : UInt64)
   intro s a t hm
   unfold LeanSVM.sha256 sysSha256 at hm
   split at hm
-  · cases hm; exact ⟨SameOutside.refl _ _ _, rfl⟩
+  · cases hm
   · cases hm
     refine ⟨fun x hx => SvmState.writeBytes_mem_outside s out _ x ?_ ?_, rfl⟩
     · rw [Sha256.hash_length]; omega

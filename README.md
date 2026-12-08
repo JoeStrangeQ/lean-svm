@@ -24,7 +24,7 @@ All Rust baselines are zero-dependency `#![no_std]` raw-pointer programs (leaner
 | **Counter** (init / inc / add, owner+size hardened) | **1,256 B** | 1,696 B | **1.35× smaller** | **45 / 50 / 52 CU** | 27 / 32 / 37 CU | 0 B |
 | **Vault** (3 accs + owner+alias+32B eq + `sol_log_`) | **1,952 B** | 2,304 B | **1.18× smaller** | **195 CU** | 177 CU | 0 B |
 | **DutchAuction** (Token-2022 NFT + Clock + CPI + pinned IDs) | **7,832 B** | 12,984 B | **1.66× smaller** | **3,367 / 4,743 CU** | 3,167 / 4,806 CU | 0 B |
-| **TransferHook** (Token-2022 hook: 5 ixs, PDAs, lists, rent, CPI)† | **16,416 B** | 16,592 B | **1.01× smaller** | **812 / 1,092 CU** | 687 / 986 CU | 0 B |
+| **TransferHook** (Token-2022 hook: 5 ixs, PDAs, lists, rent, CPI)† | **16,640 B** | 16,592 B | 1.00× | **822 / 1,105 CU** | 687 / 986 CU | 0 B |
 
 ### Full Formally Verified DeFi & NFT Protocol Suite (SPL Token + SPL Token-2022 on LiteSVM)
 
@@ -38,10 +38,10 @@ All Rust baselines are zero-dependency `#![no_std]` raw-pointer programs (leaner
 | [`Examples.Lending`](Examples/Lending.lean) (SPL + Token-2022) | 1,414 | 11,312 B | 384 B | 0 B | **11,648 B** | init 463, dep 1,812, bor 3,569, liq 5,084, rep 3,443 | `lending_repay_monotone`, `lending_healthy_cannot_be_liquidated`, `lending_initObligation_zero_inits_dirty_mem` |
 | [`Examples.DutchAuction`](Examples/DutchAuction.lean) (Token-2022 NFT) | 937 | 7,496 B | 384 B | 0 B | **7,832 B** | create 3,367, buyNow 4,743 | `dutchPrice_bounded`, `dutchPrice_monotone` |
 | [`Examples.BondingCurve`](Examples/BondingCurve.lean) (Token-2022 Mint/Burn) | 991 | 7,928 B | 304 B | 0 B | **8,264 B** | init 227, buy 5,032, sell 3,837 | `curve_buy_preserves_k`, `curve_sell_bounded_by_reserve` |
-| [`Examples.TransferHook`](Examples/TransferHook.lean) (Token-2022 Transfer Hook) | 2,010 | 16,080 B | 488 B | 0 B | **16,416 B** | init 15,637, update 2,062 / 829, setConfig 182, setWallet 5,682, execute 812 / 1,092 | `policy_paused_denies`, `policy_over_cap_denies`, `policy_limit_bounded`, `applyPolicy_ok_allows`, `writeValidationList_shape1_exact`, `writeConfig_zero_inits_dirty_mem` |
-| [`Examples.HookedTransfer`](Examples/HookedTransfer.lean) (Hooked Token-2022 CPI) | 389 | 3,112 B | 976 B | 0 B | **3,448 B** | 24,027 (incl. Token-2022 + hook) | `LeanSVM.TransferHook` (`tokenTransferCheckedWithExtras`) |
+| [`Examples.TransferHook`](Examples/TransferHook.lean) (Token-2022 Transfer Hook) | 2,038 | 16,304 B | 488 B | 0 B | **16,640 B** | init 15,637, update 2,062 / 834, setConfig 182, setWallet 5,682, execute 822 / 1,105 | `policy_paused_denies`, `policy_over_cap_denies`, `policy_limit_bounded`, `applyPolicy_ok_allows`, `writeValidationList_shape1_exact`, `writeConfig_zero_inits_dirty_mem` |
+| [`Examples.HookedTransfer`](Examples/HookedTransfer.lean) (Hooked Token-2022 CPI) | 393 | 3,144 B | 976 B | 0 B | **3,480 B** | 24,040 (incl. Token-2022 + hook) | `LeanSVM.TransferHook` (`tokenTransferCheckedWithExtras`) |
 
-*(Notes: (1) For CPI programs, ~1,200–4,200 CUs of the transaction total come from the SPL Token / Token-2022 / System Program CPI executions themselves; LeanSVM program compute overhead is typically ~100–400 CUs. (2) Most `Examples/*` theorems prove properties of standalone `Nat` math helpers or `SvmState` helper functions rather than end-to-end equivalence of the compiled `entrypoint` binary — see Trust Boundaries below. (3) `TransferHook` `execute` is the hook alone (list shape 0 / shape 1 with every rule on); a full Token-2022 `TransferChecked` through the hook costs **13,573 / 22,251 CU**, almost all of it Token-2022's own extra-account PDA resolution.)*
+*(Notes: (1) For CPI programs, ~1,200–4,200 CUs of the transaction total come from the SPL Token / Token-2022 / System Program CPI executions themselves; LeanSVM program compute overhead is typically ~100–400 CUs. (2) Most `Examples/*` theorems prove properties of standalone `Nat` math helpers or `SvmState` helper functions rather than end-to-end equivalence of the compiled `entrypoint` binary — see Trust Boundaries below. (3) `TransferHook` `execute` is the hook alone (list shape 0 / shape 1 with every rule on); a full Token-2022 `TransferChecked` through the hook costs **13,583 / 22,264 CU**, almost all of it Token-2022's own extra-account PDA resolution.)*
 
 ---
 
