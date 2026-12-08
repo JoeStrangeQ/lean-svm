@@ -184,10 +184,10 @@ theorem lean_allocate (mem : UInt64 → UInt8) (inv : CpiInvocation) (acc : CpiA
     (hlen : 12 ≤ inv.dataLen.toNat) (hop : memReadU32 mem inv.dataPtr = 8)
     (hsp : memReadU64 mem (inv.dataPtr + 4) = space)
     (hi : (acc.infoPtr + 16).toNat + 8 < 2 ^ 64) (hl : (acc.lamportsPtr + 8).toNat + 8 < 2 ^ 64)
-    (hdp : acc.dataPtr.toNat + 10240 < 2 ^ 64)
+    (hdp : acc.dataPtr.toNat + space.toNat < 2 ^ 64)
     (d1 : Apart (acc.infoPtr + 16) 8 (acc.lamportsPtr + 8) 8)
-    (d2 : Apart (acc.infoPtr + 16) 8 acc.dataPtr 10240)
-    (d3 : Apart (acc.lamportsPtr + 8) 8 acc.dataPtr 10240) :
+    (d2 : Apart (acc.infoPtr + 16) 8 acc.dataPtr space.toNat)
+    (d3 : Apart (acc.lamportsPtr + 8) 8 acc.dataPtr space.toNat) :
     let r := defaultCpiHandler mem inv
     (r.1 = 0 ↔ allocateAuth mem inv acc = true ∧ space.toNat ≤ 10240 ∧
       inv.txDataAllocated.toNat + space.toNat ≤ 20971520) ∧
@@ -494,10 +494,10 @@ theorem lean_allocate_commit (mem : UInt64 → UInt8) (inv : CpiInvocation) (acc
     (hlen : 12 ≤ inv.dataLen.toNat) (hop : memReadU32 mem inv.dataPtr = 8)
     (hsp : memReadU64 mem (inv.dataPtr + 4) = space)
     (hi : (acc.infoPtr + 16).toNat + 8 < 2 ^ 64) (hl : (acc.lamportsPtr + 8).toNat + 8 < 2 ^ 64)
-    (hdp : acc.dataPtr.toNat + 10240 < 2 ^ 64)
+    (hdp : acc.dataPtr.toNat + space.toNat < 2 ^ 64)
     (d1 : Apart (acc.infoPtr + 16) 8 (acc.lamportsPtr + 8) 8)
-    (d2 : Apart (acc.infoPtr + 16) 8 acc.dataPtr 10240)
-    (d3 : Apart (acc.lamportsPtr + 8) 8 acc.dataPtr 10240) :
+    (d2 : Apart (acc.infoPtr + 16) 8 acc.dataPtr space.toNat)
+    (d3 : Apart (acc.lamportsPtr + 8) 8 acc.dataPtr space.toNat) :
     (defaultCpiHandler mem inv).1 = 0 →
       writeback mem (defaultCpiHandler mem inv).2 inv = (defaultCpiHandler mem inv).2 := by
   obtain ⟨hiff, _, hacc⟩ := lean_allocate mem inv acc rest space hinfos hkey hlen hop hsp hi hl

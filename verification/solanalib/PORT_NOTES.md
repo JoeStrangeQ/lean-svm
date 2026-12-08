@@ -79,6 +79,11 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
   reject when the lean-svm request has the same field change). `div_assign_noop_readonly`
   becomes `agree_assign_noop_readonly` (both accept the no-op).
 
+- `lean_allocate`, `lean_allocate_commit`, `allocate_sim`, `br_allocate_sim_req`: the data
+  range bounds (`hdp`, `d2`, `d3`) use `space` bytes instead of 10240, so callers that only know
+  the requested range can use them (`allocate_sim` already assumes `space ≤ 10240`, so there it
+  is a weaker hypothesis).
+
 ## Dropped or false theorems
 
 - `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of

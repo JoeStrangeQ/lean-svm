@@ -116,8 +116,8 @@ theorem allocate_witness :
       (ts'.acct 0).data = List.replicate 16 0 := by
   have sim := allocate_sim aMem aInv aAcc [] 16 rfl ⟨by decide, by decide, by decide, by decide⟩
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by unfold Apart; decide : Apart 0x510 8 0x308 8) (by unfold Apart; decide : Apart 0x510 8 0x2000 10240)
-    (by unfold Apart; decide : Apart 0x308 8 0x2000 10240) aTs 2 ia0 (amtData 8 16) rel rfl (by decide)
+    (by unfold Apart; decide : Apart 0x510 8 0x308 8) (by unfold Apart; decide : Apart 0x510 8 0x2000 16)
+    (by unfold Apart; decide : Apart 0x308 8 0x2000 16) aTs 2 ia0 (amtData 8 16) rel rfl (by decide)
     ⟨by decide, by decide, rfl, by decide⟩ (by decide) (by decide) (by unfold AllocatePre; decide)
   obtain ⟨hiff, heff⟩ := sim
   obtain ⟨ts', h⟩ := hiff.mp aInv_accepts
