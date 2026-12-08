@@ -23,7 +23,7 @@ namespace HookVerif
 open LeanSVM
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8)
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8)
 
 /-! ### Addresses in the input region -/
 
@@ -114,7 +114,7 @@ namespace HookVerif
 open LeanSVM
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField)
 
 /-! ### Records of the serialized buffer -/
@@ -198,7 +198,7 @@ namespace HookVerif
 open LeanSVM
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField)
 
 /-! ### Bytes of one aligned record -/
@@ -212,14 +212,14 @@ theorem recordV1_byte2 (sg wr : Bool) (k : Pubkey) (a : Account) (re : Nat) :
 
 /-- Data byte `i` (and the zero realloc padding after the data). -/
 theorem recordV1_data (sg wr : Bool) (k : Pubkey) (a : Account) (re : Nat) {i : Nat}
-    (hi : i < a.data.length + MAX_PERMITTED_DATA_INCREASE) :
+    (hi : i < a.data.length + Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE) :
     (recordV1 sg wr k a re).getD (88 + i) 0 = a.data.getD i 0 := by
   have hk := k.length_eq
   have ho := a.owner.length_eq
   have e : recordV1 sg wr k a re =
       (headerV1 sg wr a.executable ++ k.bytes ++ a.owner.bytes ++ u64le a.lamports ++
         u64le a.data.length) ++
-      (a.data ++ (List.replicate (MAX_PERMITTED_DATA_INCREASE + pad8 a.data.length) 0 ++
+      (a.data ++ (List.replicate (Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE + pad8 a.data.length) 0 ++
         u64le re)) := by
     simp [recordV1, List.append_assoc]
   have hl : (headerV1 sg wr a.executable ++ k.bytes ++ a.owner.bytes ++ u64le a.lamports ++
@@ -245,7 +245,7 @@ namespace HookVerif
 open LeanSVM
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField)
 
 /-! ### The cursor walk visits exactly Solanalib's record offsets -/
@@ -253,12 +253,12 @@ open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records record
 /-- `(len + 10343) &&& ~7` is the aligned record length `96 + len + 10240 + pad8 len`. -/
 theorem stride_eq (len : Nat) (h : len < 2 ^ 63) :
     ((UInt64.ofNat len + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat =
-      96 + len + MAX_PERMITTED_DATA_INCREASE + pad8 len := by
+      96 + len + Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE + pad8 len := by
   show ((UInt64.ofNat len + 10343) &&& 0xFFFFFFFFFFFFFFF8).toNat = _
   rw [and_mask8, UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := len) (by omega)]
   simp only [UInt64.reduceToNat]
   rw [Nat.mod_eq_of_lt (by omega)]
-  unfold pad8 MAX_PERMITTED_DATA_INCREASE
+  unfold pad8 Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE
   omega
 
 theorem records_length' (p : Profile) (ts : TxState) (f : Frame) :
@@ -320,7 +320,7 @@ namespace HookVerif
 open LeanSVM
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField)
 
 /-! ### Which slot a marker byte denotes, and the account behind a duplicate -/
@@ -402,7 +402,7 @@ theorem acct_record {p : Profile} {ts : TxState} {f : Frame}
 theorem Loaded.data_byte {s : SvmState} {p : Profile} {ts : TxState} {f : Frame}
     (hL : Loaded s (serialize .v1 p ts f)) {j : Nat} (hj : j < f.accounts.length)
     (hacct : slotOf f j (f.accounts[j]) = .acct (f.accounts[j])) {i : Nat}
-    (hi : i < (ts.acct (f.accounts[j]).txIdx).data.length + MAX_PERMITTED_DATA_INCREASE) :
+    (hi : i < (ts.acct (f.accounts[j]).txIdx).data.length + Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE) :
     s.mem (inAt (recordOffset .v1 p ts f j + (88 + i))) =
       (ts.acct (f.accounts[j]).txIdx).data.getD i 0 := by
   have hj' : j < (records .v1 p ts f).length := by rw [records_length']; exact hj

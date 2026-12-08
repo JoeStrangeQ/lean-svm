@@ -16,7 +16,7 @@ import HookVerif.InvariantLink
 namespace HookVerif
 open LeanSVM
 open Solanalib.Runtime (Bytes slice u64le leNat records recordOffset serialize slotOf recordV1
-  Frame TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE pad8
+  Frame TxState Profile Account Pubkey MM_INPUT_START pad8
   rentEpochField CryptoPrimitives)
 
 /-- Every byte of the serialized input whose index is not in `W` is unchanged from `s` to `t`. -/
@@ -101,7 +101,7 @@ variable {s t : SvmState} {p : Profile} {ts ts' : TxState} {f : Frame}
 theorem rb_rec_len {j : Nat} (hj : j < f.accounts.length)
     (hacct : slotOf f j (f.accounts[j]) = .acct (f.accounts[j])) :
     ((records .v1 p ts f)[j]'(by rw [records_length']; exact hj)).length =
-      96 + (ts.acct (f.accounts[j]).txIdx).data.length + MAX_PERMITTED_DATA_INCREASE +
+      96 + (ts.acct (f.accounts[j]).txIdx).data.length + Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE +
         pad8 (ts.acct (f.accounts[j]).txIdx).data.length := by
   rw [acct_record hj hacct]; exact Solanalib.Runtime.length_recordV1 _ _ _ _ _
 
@@ -109,7 +109,7 @@ theorem rb_rec_len {j : Nat} (hj : j < f.accounts.length)
 theorem rb_rec_end {j : Nat} (hj : j < f.accounts.length)
     (hacct : slotOf f j (f.accounts[j]) = .acct (f.accounts[j])) :
     recordOffset .v1 p ts f j + 96 + (ts.acct (f.accounts[j]).txIdx).data.length +
-      MAX_PERMITTED_DATA_INCREASE ≤ (serialize .v1 p ts f).length := by
+      Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE ≤ (serialize .v1 p ts f).length := by
   have hj' : j < (records .v1 p ts f).length := by rw [records_length']; exact hj
   have := record_end_le p ts f hj'
   rw [rb_rec_len hj hacct] at this
@@ -133,7 +133,7 @@ theorem rb_recordOffset_mono {j k : Nat} (hjk : j ≤ k) (hk : k ≤ f.accounts.
 theorem rb_next_after {j : Nat} (hj : j < f.accounts.length)
     (hacct : slotOf f j (f.accounts[j]) = .acct (f.accounts[j])) :
     recordOffset .v1 p ts f j + 96 + (ts.acct (f.accounts[j]).txIdx).data.length +
-      MAX_PERMITTED_DATA_INCREASE ≤ recordOffset .v1 p ts f (j + 1) := by
+      Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE ≤ recordOffset .v1 p ts f (j + 1) := by
   have hj' : j < (records .v1 p ts f).length := by rw [records_length']; exact hj
   rw [recordOffset_succ p ts f hj', rb_rec_len hj hacct]
   omega
@@ -181,7 +181,7 @@ theorem rb_record (hL : Loaded s (serialize .v1 p ts f)) (hR : ReadBack p ts f t
         (fun k => W (recordOffset .v1 p ts f j + 88 + k)) := by
   have hroom := hL.room
   have hend := rb_rec_end (p := p) (ts := ts) hj hacct
-  unfold MAX_PERMITTED_DATA_INCREASE at hend
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hend
   have hj' : j < (records .v1 p ts f).length := by rw [records_length']; exact hj
   have hrec := acct_record (p := p) (ts := ts) hj hacct
   have hfields := Solanalib.Runtime.recordV1_fields (f.accounts[j]).signer
@@ -219,7 +219,7 @@ theorem rb_record (hL : Loaded s (serialize .v1 p ts f)) (hR : ReadBack p ts f t
     by_cases hkl : k < A.data.length
     · rw [rb_readBytes_get t _ _ k (by omega) hkl, hF _ (by omega) (by simpa [Nat.add_assoc] using hk)]
       have := hL.data_byte (p := p) (ts := ts) hj hacct (i := k)
-        (by rw [hA]; unfold MAX_PERMITTED_DATA_INCREASE; omega)
+        (by rw [hA]; unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE; omega)
       rw [hO, hA] at this
       rw [← Nat.add_assoc] at this
       rw [this, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hkl]

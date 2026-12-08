@@ -11,7 +11,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 /-! ### Decoders over Solanalib bytes (missing bytes read as zero, as the padding does) -/
@@ -73,7 +73,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 theorem readU32_inAt {s : SvmState} {o : Nat} (ho : o + 4 < 2 ^ 63) (g : Nat → UInt8)
@@ -176,7 +176,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 /-! ### Comparing keys word-by-word is comparing `Pubkey`s -/
@@ -296,7 +296,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 /-! ### Reading a full record's data through `inAt` -/
@@ -312,7 +312,7 @@ theorem Loaded.dbyte (hL : Loaded s (serialize .v1 p ts f)) {j : Nat} (hj : j < 
     (hacct : slotOf f j (f.accounts[j]) = .acct (f.accounts[j])) {i : Nat} (hi : i < 10240) :
     s.mem (inAt (recordOffset .v1 p ts f j + (88 + i))) = (accOf ts f j).data.getD i 0 := by
   rw [accOf_eq hj]
-  exact hL.data_byte hj hacct (by unfold MAX_PERMITTED_DATA_INCREASE; omega)
+  exact hL.data_byte hj hacct (by unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE; omega)
 
 theorem record_room (hL : Loaded s (serialize .v1 p ts f)) (j : Nat) :
     recordOffset .v1 p ts f j < 2 ^ 62 := by
@@ -384,7 +384,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 theorem recordV1_owner (sg wr : Bool) (k : Pubkey) (a : Account) (re : Nat) {i : Nat}
@@ -394,7 +394,7 @@ theorem recordV1_owner (sg wr : Bool) (k : Pubkey) (a : Account) (re : Nat) {i :
   have e : recordV1 sg wr k a re =
       (headerV1 sg wr a.executable ++ k.bytes) ++ (a.owner.bytes ++
         (u64le a.lamports ++ (u64le a.data.length ++ (a.data ++
-          (List.replicate (MAX_PERMITTED_DATA_INCREASE + pad8 a.data.length) 0 ++ u64le
+          (List.replicate (Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE + pad8 a.data.length) 0 ++ u64le
               re))))) := by
     simp [recordV1, List.append_assoc]
   have hl : (headerV1 sg wr a.executable ++ k.bytes).length = 40 := by simp [hk, headerV1]
@@ -456,7 +456,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 /-- The `Execute` call the entrypoint makes on a serialized input (see `entrypoint_parse`). -/
@@ -623,7 +623,7 @@ namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice u64le leNat leBytes prefixLen records recordOffset serialize
   serializeBody slots slotOf slotRecord recordV1 headerV1 dupRecord Slot Frame TxState Profile
-  Account Pubkey Abi MM_INPUT_START MAX_PERMITTED_DATA_INCREASE NON_DUP_MARKER boolByte pad8
+  Account Pubkey Abi MM_INPUT_START NON_DUP_MARKER boolByte pad8
   InstrAcct rentEpochField instrDataOffset)
 
 /-! ### The entrypoint's parse of the serialized input -/

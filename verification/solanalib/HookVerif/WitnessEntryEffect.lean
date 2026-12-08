@@ -18,7 +18,7 @@ import HookVerif.InvariantWitness
 namespace HookVerif
 open LeanSVM
 open Solanalib.Runtime (Bytes slice u64le leNat records recordOffset serialize slotOf recordV1
-  Frame TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE pad8
+  Frame TxState Profile Account Pubkey MM_INPUT_START pad8
   rentEpochField CryptoPrimitives findProgramAddressBytes)
 open LeanSVM.TransferHook (ascii)
 
@@ -32,7 +32,7 @@ theorem rb_readBack_self (hL : Loaded s (serialize .v1 p ts f))
   refine ⟨rfl, fun _ _ => rfl, fun j hj hacct => ?_⟩
   have hroom := hL.room
   have hend := rb_rec_end (p := p) (ts := ts) hj hacct
-  unfold MAX_PERMITTED_DATA_INCREASE at hend
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hend
   have hj' : j < (records .v1 p ts f).length := by rw [records_length']; exact hj
   have hrec := acct_record (p := p) (ts := ts) hj hacct
   have hfields := Solanalib.Runtime.recordV1_fields (f.accounts[j]).signer

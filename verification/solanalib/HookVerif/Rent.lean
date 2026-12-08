@@ -11,6 +11,28 @@ namespace HookVerif
 open LeanSVM LeanSVM.PdaCPI
 open Solanalib.Runtime (RentParams mainnetRent)
 
+/-- `sol_get_rent_sysvar` into the helper's fresh 24-byte stack buffer: upstream aborts when
+the buffer is not 8-byte aligned, and otherwise writes `s.rent.toBytes` there. -/
+theorem sysGetRent_stack (s : SvmState)
+    (hsp : STACK_LO + 24 ≤ s.stackSp.toNat) (hsp2 : s.stackSp.toNat ≤ STACK_HI) :
+    ((s.stackSp - 24).toNat % 8 ≠ 0 →
+      sysGetRent (s.stackSp - 24) { s with stackSp := s.stackSp - 24 } =
+        .err Err.invalidArgument { s with stackSp := s.stackSp - 24 }) ∧
+    ((s.stackSp - 24).toNat % 8 = 0 →
+      ∃ s', sysGetRent (s.stackSp - 24) { s with stackSp := s.stackSp - 24 } = .ok 0 s' ∧
+        s'.readU64 (s.stackSp - 24 + 0) = s.rentLamportsPerByte ∧
+        s'.readU64 (s.stackSp - 24 + 8) = s.rentExemptionThreshold ∧ Agree s s') := by
+  have hb : (s.stackSp - 24).toNat = s.stackSp.toNat - 24 := sp_sub s.stackSp 24 hsp
+  have hacc : (s.stackSp - 24).toNat < ACC_MEM_LO.toNat := by
+    rw [hb, show ACC_MEM_LO.toNat = 0x400000000 from rfl]; simp only [STACK_HI] at hsp2; omega
+  have hbne : s.stackSp - 24 ≠ 0 := by
+    intro e; have := congrArg UInt64.toNat e; rw [hb] at this; simp at this; somega
+  refine ⟨fun hal => sysGetRent_abort _ _ (Or.inr hal), fun hal => ?_⟩
+  obtain ⟨s', e, -, r0, r8, -, -, fr⟩ := (sysGetRent_spec _ { s with stackSp := s.stackSp - 24 }).2
+    hbne hacc hal
+  refine ⟨s', e, by rw [UInt64.add_zero]; exact r0, r8, fun x hx => ?_⟩
+  rw [fr x (by rw [hb]; unfold OffStack at hx; somega)]
+
 /-- What `getRentExemptMinimum` returns on success: the pure formula on the sysvar fields, and
 which sysvar values it accepts. Only its own 24-byte stack buffer is written. -/
 theorem getRentExemptMinimum_ok {space : UInt64} {s t : SvmState} {v : UInt64}
@@ -25,52 +47,24 @@ theorem getRentExemptMinimum_ok {space : UInt64} {s t : SvmState} {v : UInt64}
   obtain ⟨hspace, h⟩ := require_bind_ok h
   have h1 := stackAlloc_bind_ok _ _ _ _ _ h
   rw [aligned24] at h1
-  have hb : (s.stackSp - 24).toNat = s.stackSp.toNat - 24 := sp_sub s.stackSp 24 hsp
-  have hbne : s.stackSp - 24 ≠ 0 := by
-    intro e; have := congrArg UInt64.toNat e; rw [hb] at this; simp at this; somega
   obtain ⟨rc, s2, h2, h⟩ := bind_ok h1
-  unfold getRent sysGetRent at h2
-  rw [if_neg (by simpa using hbne)] at h2
-  cases h2
-  obtain ⟨_, h⟩ := require_bind_ok h
-  loads at h
-  obtain ⟨hl, h⟩ := require_bind_ok h
-  obtain ⟨hm, h⟩ := require_bind_ok h
-  obtain ⟨he, h⟩ := require_bind_ok h
-  cases h
-  -- the two words read back are the sysvar fields just written
-  have hb8 : (s.stackSp - 24).toNat + 24 ≤ 2 ^ 64 := by rw [hb]; somega
-  have r0 : (((({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-      s.rentLamportsPerByte).writeU64 (s.stackSp - 24 + 8) s.rentExemptionThreshold).writeU8
-      (s.stackSp - 24 + 16) s.rentBurnPercent).readU64 (s.stackSp - 24 + 0) =
-        s.rentLamportsPerByte := by
-    rw [UInt64.add_zero]
-    rw [readU64_congr
-      (s := (({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-      s.rentLamportsPerByte)) (by omega) (fun x h1 h2 => by
-        rw [mem_writeU8_off _ _ _ _ (by simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega),
-          mem_writeU64_off _ _ _ _ (by simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega)
-            (by simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega)])]
-    exact readU64_writeU64_self _ _ _ (by omega)
-  have r8 : (((({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-      s.rentLamportsPerByte).writeU64 (s.stackSp - 24 + 8) s.rentExemptionThreshold).writeU8
-      (s.stackSp - 24 + 16) s.rentBurnPercent).readU64 (s.stackSp - 24 + 8) =
-      s.rentExemptionThreshold := by
-    have h8 : (s.stackSp - 24 + 8).toNat = (s.stackSp - 24).toNat + 8 := by
-      simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega
-    rw [readU64_congr
-      (s := ((({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-      s.rentLamportsPerByte).writeU64 (s.stackSp - 24 + 8) s.rentExemptionThreshold)) (by omega)
-      (fun x h1 h2 => by
-        rw [mem_writeU8_off _ _ _ _
-          (by simp only [UInt64.toNat_add, UInt64.reduceToNat] at *; omega)])]
-    exact readU64_writeU64_self _ _ _ (by omega)
-  simp only [r0, r8] at hl hm he ⊢
-  simp only [decide_eq_true_eq, beq_iff_eq, Bool.and_eq_true] at hspace hl hm he
-  refine ⟨trivial, hspace, hl, hm, he.1, he.2, ?_⟩
-  refine Agree.trans (t := { s with stackSp := s.stackSp - 24 }) (fun _ _ => rfl) ?_
-  refine Agree.trans (agree_writeU64 _ _ _ ?_) (Agree.trans (agree_writeU64 _ _ _ ?_)
-    (agree_writeU8 _ _ _ ?_)) <;> addr_bounds
+  unfold getRent at h2
+  obtain ⟨habort, hok⟩ := sysGetRent_stack s hsp hsp2
+  by_cases hal : (s.stackSp - 24).toNat % 8 = 0
+  · obtain ⟨s', e, r0, r8, ag⟩ := hok hal
+    rw [e] at h2
+    cases h2
+    obtain ⟨_, h⟩ := require_bind_ok h
+    loads at h
+    obtain ⟨hl, h⟩ := require_bind_ok h
+    obtain ⟨hm, h⟩ := require_bind_ok h
+    obtain ⟨he, h⟩ := require_bind_ok h
+    cases h
+    simp only [r0, r8] at hl hm he ⊢
+    simp only [decide_eq_true_eq, beq_iff_eq, Bool.and_eq_true] at hspace hl hm he
+    exact ⟨trivial, hspace, hl, hm, he.1, he.2, ag⟩
+  · rw [habort hal] at h2
+    cases h2
 
 /-- Threshold `2^k` (`k ≤ 1`, the integer thresholds Solanalib's `RentParams.WF` admits): the
 hook's formula equals Solanalib's `RentParams.minBalance`, without wrap-around, for every
@@ -113,59 +107,31 @@ theorem getRentExemptMinimum_mainnet {space : UInt64} {s t : SvmState} {v : UInt
   rw [rentExemptMinimumOf_eq_minBalance 5080 space 0 (by decide) hs (Or.inl rfl) 50]
   rfl
 
-/-- And it does accept them (no spurious `unsupportedSysvar`) for every size ≤ 10 MiB. -/
+/-- And it does accept them (no spurious `unsupportedSysvar`) for every size ≤ 10 MiB, when the
+stack pointer is 8-byte aligned (upstream `sol_get_rent_sysvar` aborts on a misaligned buffer). -/
 theorem getRentExemptMinimum_mainnet_accepts (space : UInt64) (s : SvmState)
     (hs : space ≤ MAX_ACCOUNT_SPACE)
     (hsp : STACK_LO + 24 ≤ s.stackSp.toNat) (hsp2 : s.stackSp.toNat ≤ STACK_HI)
+    (hal : s.stackSp.toNat % 8 = 0)
     (hL : s.rentLamportsPerByte = 5080) (hT : s.rentExemptionThreshold = 0x3FF0000000000000) :
     ∃ v t, getRentExemptMinimum space s = .ok v t := by
+  have hb : (s.stackSp - 24).toNat = s.stackSp.toNat - 24 := sp_sub s.stackSp 24 hsp
+  obtain ⟨s', e, r0, r8, -⟩ := (sysGetRent_stack s hsp hsp2).2 (by rw [hb]; omega)
   cases hr : getRentExemptMinimum space s with
   | ok v t => exact ⟨v, t, rfl⟩
   | err c t =>
     exfalso
-    -- every `require` in the helper holds for these sysvar values
     unfold getRentExemptMinimum at hr
-    have hb : (s.stackSp - 24).toNat = s.stackSp.toNat - 24 := sp_sub s.stackSp 24 hsp
-    have hbne : s.stackSp - 24 ≠ 0 := by
-      intro e; have := congrArg UInt64.toNat e; rw [hb] at this; simp at this; somega
     rw [show decide (space ≤ MAX_ACCOUNT_SPACE) = true by simpa using hs] at hr
     rw [bind_eq_of_ok (require_true _ s)] at hr
-    have h1 := hr
-    simp only [Bind.bind, SolanaM.bind, stackAlloc, rawStackAlloc] at h1
-    rw [aligned24] at h1
-    unfold getRent sysGetRent at h1
-    rw [if_neg (by simpa using hbne)] at h1
+    simp only [Bind.bind, SolanaM.bind, stackAlloc, rawStackAlloc] at hr
+    rw [aligned24] at hr
+    unfold getRent at hr
+    rw [e] at hr
     simp only [Pure.pure, SolanaM.pure, SolanaM.require, beq_self_eq_true, ite_true,
-      loadU64, rawLoadU64] at h1
-    have hb8 : (s.stackSp - 24).toNat + 24 ≤ 2 ^ 64 := by rw [hb]; somega
-    have r0 : (((({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-        s.rentLamportsPerByte).writeU64 (s.stackSp - 24 + 8) s.rentExemptionThreshold).writeU8
-        (s.stackSp - 24 + 16) s.rentBurnPercent).readU64 (s.stackSp - 24 + 0) =
-        s.rentLamportsPerByte := by
-      rw [UInt64.add_zero]
-      rw [readU64_congr
-      (s := (({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-        s.rentLamportsPerByte)) (by omega) (fun x h1 h2 => by
-          rw [mem_writeU8_off _ _ _ _ (by simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega),
-            mem_writeU64_off _ _ _ _ (by simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega)
-              (by simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega)])]
-      exact readU64_writeU64_self _ _ _ (by omega)
-    have r8 : (((({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-        s.rentLamportsPerByte).writeU64 (s.stackSp - 24 + 8) s.rentExemptionThreshold).writeU8
-        (s.stackSp - 24 + 16) s.rentBurnPercent).readU64 (s.stackSp - 24 + 8) =
-        s.rentExemptionThreshold := by
-      have h8 : (s.stackSp - 24 + 8).toNat = (s.stackSp - 24).toNat + 8 := by
-        simp only [UInt64.toNat_add, UInt64.reduceToNat]; omega
-      rw [readU64_congr
-      (s := ((({ s with stackSp := s.stackSp - 24 } : SvmState).writeU64 (s.stackSp - 24)
-        s.rentLamportsPerByte).writeU64 (s.stackSp - 24 + 8) s.rentExemptionThreshold)) (by omega)
-        (fun x h1 h2 => by
-          rw [mem_writeU8_off _ _ _ _
-          (by simp only [UInt64.toNat_add, UInt64.reduceToNat] at *; omega)])]
-      exact readU64_writeU64_self _ _ _ (by omega)
-    simp only [r0, r8] at h1
-    simp only [hL, hT] at h1
-    simp [SolanaM.pure, SolanaM.fail] at h1
+      loadU64, rawLoadU64] at hr
+    rw [r0, r8, hL, hT] at hr
+    simp [SolanaM.pure, SolanaM.fail] at hr
 
 end HookVerif
 

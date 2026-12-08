@@ -5,6 +5,7 @@
   `stackAlloc` / `writeValidationSeed` / `pdaMatches3` / `readEntry`.
 -/
 import HookVerif.Frame
+import HookVerif.PdaModel
 import Examples.TransferHook
 
 namespace HookVerif

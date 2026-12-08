@@ -10,7 +10,7 @@ import HookVerif.EntryEffectNoCpi
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (Bytes slice records recordOffset instrDataOffset serialize slotOf
-  Frame TxState Profile Account Pubkey MM_INPUT_START MAX_PERMITTED_DATA_INCREASE CryptoPrimitives
+  Frame TxState Profile Account Pubkey MM_INPUT_START CryptoPrimitives
   leNat rentEpochField)
 
 set_option maxRecDepth 100000 in
@@ -104,7 +104,7 @@ theorem fxul_owner_kept (hL : Loaded s (serialize .v1 p ts f)) (hR : ReadBack p 
     (ts'.acct (f.accounts[j]).txIdx).owner = (ts.acct (f.accounts[j]).txIdx).owner := by
   have hroom := hL.room
   have hend := rb_rec_end (p := p) (ts := ts) hj hacct
-  unfold MAX_PERMITTED_DATA_INCREASE at hend
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at hend
   have hj' : j < (records .v1 p ts f).length := by rw [records_length']; exact hj
   have hrec := acct_record (p := p) (ts := ts) hj hacct
   have hfields := Solanalib.Runtime.recordV1_fields (f.accounts[j]).signer
@@ -202,7 +202,7 @@ theorem updateListEffect_holds (C : CryptoPrimitives) (P : Pubkey) : UpdateListE
   have n3 := rb_next_after (p := p) (ts := ts) (by omega) s3
   have n4 := rb_next_after (p := p) (ts := ts) (by omega) s4
   simp only [Nat.reduceAdd, Nat.zero_add] at n0 n1 n2 n3 n4
-  unfold MAX_PERMITTED_DATA_INCREASE at n0 n1 n2 n3 n4
+  unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at n0 n1 n2 n3 n4
   have m56 := rb_recordOffset_mono (p := p) (ts := ts) (f := f) (j := 5) (k := 6) (by omega)
     (by omega)
   obtain ⟨oy, hy, hoy⟩ : ∃ oy, (if s.mem (inAt (recordOffset .v1 p ts f 5)) = ABI.nonDupMarker
@@ -215,7 +215,7 @@ theorem updateListEffect_holds (C : CryptoPrimitives) (P : Pubkey) : UpdateListE
       have s5 := slot_of_marker hL hn (j := 5) (by omega) hm
       have n5 := rb_next_after (p := p) (ts := ts) (by omega) s5
       simp only [Nat.reduceAdd] at n5
-      unfold MAX_PERMITTED_DATA_INCREASE at n5
+      unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at n5
       exact ⟨_, rfl, Or.inl ⟨rfl, by omega⟩⟩
     · exact ⟨_, rfl, Or.inr rfl⟩
   have hoyR : oy < 2 ^ 62 := by rcases hoy with ⟨rfl, _⟩ | rfl; exact R 5; exact R 2
@@ -261,7 +261,7 @@ theorem updateListEffect_holds (C : CryptoPrimitives) (P : Pubkey) : UpdateListE
     rw [hdat]; exact fxul_isList_shape (fxul_listSize_le hle).1
   · intro j hj j0 hacct
     have nj := rb_next_after (p := p) (ts := ts) hj hacct
-    unfold MAX_PERMITTED_DATA_INCREASE at nj
+    unfold Solanalib.Runtime.MAX_PERMITTED_DATA_INCREASE at nj
     obtain rfl | rfl | rfl | rfl | rfl | h6j :
         j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 ∨ 6 ≤ j := by omega
     · refine ⟨fun k _ hw => by (try dsimp only at hw); omega, fun k _ hw => by (try dsimp only at hw); omega,
