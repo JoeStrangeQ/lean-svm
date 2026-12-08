@@ -169,12 +169,29 @@ def handleSetWalletNoPda (a0 : AccountView) (n : UInt64) (progId ixPtr : Ptr) (i
     pubkeyCopy (d + 8) mintKey
     pubkeyCopy (d + 40) walletKey
 
-/-! ### Initialize -/
+/-! ### Seed strings and the curve test in kernel-friendly form
+
+`ascii` and the irreducible `SvmState.isOnCurve` are slow or opaque for `decide +kernel`; the
+elaborator's `decide` turns the seed strings into bytes once. -/
+
+theorem ascii_validation : ascii "extra-account-metas" = seedValidationB := by decide
+theorem ascii_wallet : ascii "wallet" = seedWalletB := by decide
+
+theorem primsOf_eq (s : SvmState) :
+    primsOf s = ⟨Sha256.hash, fun h => !Ed25519.isOffCurveBytes h⟩ := by
+  unfold primsOf; congr 1; funext h; exact SvmState.isOnCurve_eq s h
+
+/-! ### Initialize
+
+The bad states give the wrong-address account its own signature (record signer byte set):
+otherwise upstream `sol_invoke_signed_c` already rejects the creation CPI, because the
+program's signer seeds do not derive the wrong address. The program is the CPI caller. -/
 
 def iSegsBad : List (Nat × List UInt8) :=
-  (WBASE + i0, wRec false true (wkey 41) zeros32 0 []) :: iSegs.filter (·.1 != WBASE + i0)
+  (WBASE + i0, wRec true true (wkey 41) zeros32 0 []) :: iSegs.filter (·.1 != WBASE + i0)
 
-def iStateBad : SvmState := { mem := segMem iSegsBad, cpiHandler := okCpi }
+def iStateBad : SvmState :=
+  { mem := segMem iSegsBad, cpiHandler := okCpi, callerProgramId := wProg }
 
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
@@ -191,8 +208,9 @@ set_option maxHeartbeats 0 in
 theorem initBad_facts :
     findProgramAddressBytes (primsOf iStateBad)
       [ascii "extra-account-metas", iStateBad.readBytes (nxt iStateBad iA0 + 8) 32]
-      (iStateBad.readBytes iProg 32) = some (iValKey, 255) ∧
+      (iStateBad.readBytes iProg 32) = some (iValKey, 251) ∧
     iStateBad.readBytes (iA0 + 8) 32 = wkey 41 ∧ wkey 41 ≠ iValKey := by
+  rw [ascii_validation, primsOf_eq]
   decide +kernel
 
 /-- **Negative control** for `initialize_ok_pda`. -/
@@ -221,9 +239,10 @@ theorem control_initNoPda_breaks :
 /-! ### SetWallet -/
 
 def swSegsBad : List (Nat × List UInt8) :=
-  (WBASE + j1, wRec false true (wkey 42) zeros32 0 []) :: swSegs.filter (·.1 != WBASE + j1)
+  (WBASE + j1, wRec true true (wkey 42) zeros32 0 []) :: swSegs.filter (·.1 != WBASE + j1)
 
-def swStateBad : SvmState := { mem := segMem swSegsBad, cpiHandler := okCpi }
+def swStateBad : SvmState :=
+  { mem := segMem swSegsBad, cpiHandler := okCpi, callerProgramId := wProg }
 
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
@@ -240,8 +259,9 @@ set_option maxHeartbeats 0 in
 theorem swBad_facts :
     findProgramAddressBytes (primsOf swStateBad)
       [ascii "wallet", swStateBad.readBytes (swA0 + 88 + 16) 32, swStateBad.readBytes (swIx + 8) 32]
-      (swStateBad.readBytes swProg 32) = some (swEntryKey, 255) ∧
+      (swStateBad.readBytes swProg 32) = some (swEntryKey, 252) ∧
     swStateBad.readBytes (nxt swStateBad swA0 + 8) 32 = wkey 42 ∧ wkey 42 ≠ swEntryKey := by
+  rw [ascii_wallet, primsOf_eq]
   decide +kernel
 
 /-- **Negative control** for `setWallet_ok_pda`. -/
@@ -274,7 +294,8 @@ def ulSegsBad : List (Nat × List UInt8) :=
   (WBASE + u0, wRec false true (wkey 43) wProg 1246800 (shapeBytes 0)) ::
     ulSegs.filter (·.1 != WBASE + u0)
 
-def ulStateBad : SvmState := { mem := segMem ulSegsBad, cpiHandler := okCpi }
+def ulStateBad : SvmState :=
+  { mem := segMem ulSegsBad, cpiHandler := okCpi, callerProgramId := wProg }
 
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
