@@ -15,6 +15,7 @@ path = "../../../solanalib"
 
 [[lean_lib]]
 name = "HookVerif"
+moreLeanArgs = ["-M", "10000"]
 
 # `lake build HookVerifAudit` fails unless every HookVerif declaration uses only
 # propext / Classical.choice / Quot.sound.
