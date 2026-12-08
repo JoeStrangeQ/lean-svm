@@ -17,7 +17,14 @@ open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHo
 def okCpi (mem : UInt64 → UInt8) (_ : CpiInvocation) : UInt64 × (UInt64 → UInt8) := (0, mem)
 
 def zeros32 : List UInt8 := List.replicate 32 0
-def pdaMarkerB : List UInt8 := ascii "ProgramDerivedAddress"
+def pdaMarkerB : List UInt8 := pdaMarkerBytes
+
+/-! The seed strings as byte lists. `ascii` (through `String.toList`) is very slow to evaluate in
+the kernel, so the witness keys spell the bytes out; they are the ASCII codes of the strings. -/
+def seedValidationB : List UInt8 :=
+  [101, 120, 116, 114, 97, 45, 97, 99, 99, 111, 117, 110, 116, 45, 109, 101, 116, 97, 115]
+def seedConfigB : List UInt8 := [99, 111, 110, 102, 105, 103]
+def seedWalletB : List UInt8 := [119, 97, 108, 108, 101, 116]
 
 /-- A Token-2022 mint: authority `wAuth`, initialized, `TransferHook` extension naming `wProg`. -/
 def iMintData : List UInt8 :=
@@ -27,8 +34,8 @@ def iMintData : List UInt8 :=
 /-- The derived addresses at their canonical bumps under lean-svm's Ed25519 test: 251 for the
 validation account (bumps 255..252 give on-curve digests), 255 for the config account. -/
 def iValKey : List UInt8 :=
-  Sha256.hash (ascii "extra-account-metas" ++ wMint ++ [251] ++ wProg ++ pdaMarkerB)
-def iCfgKey : List UInt8 := Sha256.hash (ascii "config" ++ wMint ++ [255] ++ wProg ++ pdaMarkerB)
+  Sha256.hash (seedValidationB ++ wMint ++ [251] ++ wProg ++ pdaMarkerB)
+def iCfgKey : List UInt8 := Sha256.hash (seedConfigB ++ wMint ++ [255] ++ wProg ++ pdaMarkerB)
 
 def i0 : Nat := 8
 def i1 : Nat := i0 + recLen 0
@@ -78,7 +85,7 @@ theorem init_witness_hypotheses :
 
 def swWallet : List UInt8 := wkey 31
 def swEntryKey : List UInt8 :=
-  Sha256.hash (ascii "wallet" ++ wMint ++ swWallet ++ [252] ++ wProg ++ pdaMarkerB)
+  Sha256.hash (seedWalletB ++ wMint ++ swWallet ++ [252] ++ wProg ++ pdaMarkerB)
 
 def j0 : Nat := 8
 def j1 : Nat := j0 + recLen 96
