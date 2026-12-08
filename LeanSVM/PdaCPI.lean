@@ -141,7 +141,8 @@ abbrev MAX_ACCOUNT_SPACE : UInt64 := 10485760
 theorem rentExemptMinimum_spec (space : UInt64) (h : space.toNat ≤ 1_000_000_000) :
     (rentExemptMinimum space).toNat = (128 + space.toNat) * 6960 := by
   unfold rentExemptMinimum rentExemptMinimumOf
-  have hsh : ∀ x : UInt64, x <<< (0 : UInt64) = x := by intro x; bv_decide
+  have hsh : ∀ x : UInt64, x <<< (0 : UInt64) = x := by
+    intro x; apply UInt64.toNat_inj.mp; simp
   rw [hsh]
   have h128 : (128 : UInt64).toNat = 128 := rfl
   have h6960 : (6960 : UInt64).toNat = 6960 := rfl
@@ -155,6 +156,14 @@ theorem rentExemptMinimum_spec (space : UInt64) (h : space.toNat ≤ 1_000_000_0
 theorem rentExemptMinimumOf_pre_simd0194 (space : UInt64) :
     rentExemptMinimumOf 3480 1 space = rentExemptMinimum space := by
   unfold rentExemptMinimum rentExemptMinimumOf
-  bv_decide
+  apply UInt64.toNat_inj.mp
+  simp only [UInt64.toNat_shiftLeft, UInt64.toNat_mul, UInt64.toNat_add, Nat.shiftLeft_eq]
+  have h1 : (1 : UInt64).toNat % 64 = 1 := rfl
+  have h0 : (0 : UInt64).toNat % 64 = 0 := rfl
+  have a : (128 : UInt64).toNat = 128 := rfl
+  have b : (3480 : UInt64).toNat = 3480 := rfl
+  have c : (6960 : UInt64).toNat = 6960 := rfl
+  rw [h1, h0, a, b, c]
+  omega
 
 end LeanSVM.PdaCPI
