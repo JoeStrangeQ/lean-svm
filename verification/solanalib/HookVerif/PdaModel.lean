@@ -19,7 +19,12 @@ abbrev SvmState.rentBurnPercent (s : SvmState) : UInt8 := s.rent.burnPercent
 
 /-- The curve test the model uses: on curve iff not `Ed25519.isOffCurveBytes`. It does not depend
 on the state; the state argument only keeps the `s.isOnCurve h` notation. -/
-def SvmState.isOnCurve (_ : SvmState) (h : List UInt8) : Bool := !Ed25519.isOffCurveBytes h
+@[irreducible] def SvmState.isOnCurve (_ : SvmState) (h : List UInt8) : Bool :=
+  !Ed25519.isOffCurveBytes h
+
+/-- Irreducible so that no tactic or kernel check tries to evaluate the curve decoder. -/
+theorem SvmState.isOnCurve_eq (s : SvmState) (h : List UInt8) :
+    s.isOnCurve h = !Ed25519.isOffCurveBytes h := by unfold SvmState.isOnCurve; rfl
 
 /-- Every `(ptr, len)` seed descriptor at `p` is accepted by `decodeSignerSeedGroup`:
 `len ≤ 32` and a non-empty seed has a non-null pointer. -/
@@ -75,7 +80,7 @@ theorem findBump_eq_loop (s : SvmState) (p n prog : UInt64) (k : Nat) :
   induction k with
   | zero => rfl
   | succ k ih =>
-    simp only [SvmState.findBump, tryFindPdaLoop, SvmState.pdaHash, SvmState.isOnCurve, ih]
+    simp only [SvmState.findBump, tryFindPdaLoop, SvmState.pdaHash, SvmState.isOnCurve_eq, ih]
     have hb : (k + 1).toUInt8 = UInt8.ofNat (k + 1) := rfl
     rw [hb]
     cases Ed25519.isOffCurveBytes (Sha256.hash (s.readSliceVec p n.toNat ++ [UInt8.ofNat (k + 1)] ++

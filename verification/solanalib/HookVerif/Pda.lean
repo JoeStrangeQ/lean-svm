@@ -6,7 +6,8 @@
 
   Solanalib's primitives are parameters (`CryptoPrimitives`): we instantiate `sha256` with
   lean-svm's executable FIPS 180-4 `Sha256.hash` and `onCurve` with the state's curve oracle
-  `SvmState.isOnCurve` (curve arithmetic is not modelled by either library).
+  `SvmState.isOnCurve`, which upstream lean-svm defines through its Ed25519 point decoder
+  (`!Ed25519.isOffCurveBytes`).
 -/
 import HookVerif.Steps
 import Solanalib.Runtime
@@ -16,7 +17,7 @@ open LeanSVM
 open Solanalib.Runtime (Bytes CryptoPrimitives createProgramAddressBytes findProgramAddressBytes
   PDA_MARKER MAX_SEEDS MAX_SEED_LEN PdaError)
 
-/-- Solanalib's primitives, with lean-svm's SHA-256 and the state's curve oracle. -/
+/-- Solanalib's primitives, with lean-svm's SHA-256 and its Ed25519 curve test. -/
 def primsOf (s : SvmState) : CryptoPrimitives := ⟨Sha256.hash, s.isOnCurve⟩
 
 /-- The seeds named by `n` `(ptr, len)` descriptors at `p`, as Solanalib's `List Bytes`. -/
@@ -35,23 +36,30 @@ theorem readBytes_length (s : SvmState) (a : UInt64) (n : Nat) : (s.readBytes a 
   | zero => rfl
   | succ k ih => simp [SvmState.readBytes, ih]
 
+/-- Every non-empty seed has a non-null pointer (upstream `decodeSignerSeedGroup` rejects a
+null pointer with a non-zero length). -/
+def seedPtrsOk (s : SvmState) (p : UInt64) : Nat → Prop
+  | 0 => True
+  | k + 1 => (s.readU64 (p + 8) = 0 ∨ s.readU64 p ≠ 0) ∧ seedPtrsOk s (p + 16) k
+
 theorem seedLensOk_iff (s : SvmState) (p : UInt64) (n : Nat) :
-    s.seedLensOk p n = true ↔ ∀ x ∈ seedList s p n, x.length ≤ 32 := by
+    s.seedLensOk p n = true ↔ (∀ x ∈ seedList s p n, x.length ≤ 32) ∧ seedPtrsOk s p n := by
   induction n generalizing p with
-  | zero => simp [SvmState.seedLensOk, seedList]
+  | zero => simp [SvmState.seedLensOk, seedList, seedPtrsOk]
   | succ k ih =>
-    simp only [SvmState.seedLensOk, seedList, Bool.and_eq_true, decide_eq_true_eq,
-      List.mem_cons, forall_eq_or_imp, readBytes_length, ih]
+    simp only [SvmState.seedLensOk, seedList, seedPtrsOk, Bool.and_eq_true, Bool.or_eq_true,
+      beq_iff_eq, bne_iff_ne, decide_eq_true_eq, List.mem_cons, forall_eq_or_imp,
+      readBytes_length, ih]
     constructor
-    · rintro ⟨h1, h2⟩; exact ⟨UInt64.le_iff_toNat_le.mp h1, h2⟩
-    · rintro ⟨h1, h2⟩; exact ⟨UInt64.le_iff_toNat_le.mpr h1, h2⟩
+    · rintro ⟨⟨h1, h3⟩, h2, h4⟩; exact ⟨⟨UInt64.le_iff_toNat_le.mp h1, h2⟩, h3, h4⟩
+    · rintro ⟨⟨h1, h2⟩, h3, h4⟩; exact ⟨⟨UInt64.le_iff_toNat_le.mpr h1, h3⟩, h2, h4⟩
 
 theorem seedList_length (s : SvmState) (p : UInt64) (n : Nat) : (seedList s p n).length = n := by
   induction n generalizing p with
   | zero => rfl
   | succ k ih => simp [seedList, ih]
 
-theorem pdaMarker_eq : pdaMarker = PDA_MARKER := by decide +kernel
+theorem pdaMarker_eq : pdaMarkerBytes = PDA_MARKER := by decide +kernel
 
 theorem pdaHash_eq (s : SvmState) (p n prog : UInt64) (extra : Bytes) :
     s.pdaHash p n prog extra =
@@ -66,7 +74,7 @@ theorem create_with_bump (s : SvmState) (p n prog : UInt64) (b : UInt8)
     createProgramAddressBytes (primsOf s) (seedList s p n.toNat ++ [[b]]) (s.readBytes prog 32) =
       if s.isOnCurve (s.pdaHash p n prog [b]) then .error .invalidSeeds
       else .ok (s.pdaHash p n prog [b]) := by
-  have hl := (seedLensOk_iff s p n.toNat).mp hok
+  have hl := ((seedLensOk_iff s p n.toNat).mp hok).1
   unfold createProgramAddressBytes
   rw [if_neg (by simp [seedList_length, MAX_SEEDS]; omega)]
   rw [if_neg (by
@@ -111,13 +119,14 @@ theorem createProgramAddress_eq (s : SvmState) (p n prog out : UInt64) (hn : n.t
     createProgramAddressBytes (primsOf s) (seedList s p n.toNat) (s.readBytes prog 32) =
       if s.isOnCurve (s.pdaHash p n prog []) then .error .invalidSeeds
       else .ok (s.pdaHash p n prog []) := by
-  have hl := (seedLensOk_iff s p n.toNat).mp hok
+  have hl := ((seedLensOk_iff s p n.toNat).mp hok).1
   unfold createProgramAddressBytes
   rw [if_neg (by simp [seedList_length, MAX_SEEDS]; omega)]
   rw [if_neg (by
     simp only [List.any_eq_true, decide_eq_true_eq, not_exists, not_and]
     intro x hx; have := hl x hx; unfold MAX_SEED_LEN; omega)]
-  rw [pdaHash_eq, List.append_nil]; rfl
+  rw [pdaHash_eq, List.append_nil]
+  exact ite_congr rfl (fun _ => rfl) (fun _ => rfl)
 
 end HookVerif
 
