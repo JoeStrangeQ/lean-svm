@@ -169,4 +169,54 @@ theorem sysTry_eq (arr n prog out bump : UInt64) (s : SvmState)
         omega
     · simp [hk]
 
+/-- The curve test does not depend on the state. -/
+theorem SvmState.isOnCurve_indep (s t : SvmState) : s.isOnCurve = t.isOnCurve := by
+  funext h; rw [SvmState.isOnCurve_eq, SvmState.isOnCurve_eq]
+
+/-- A successful (`0`) `sol_try_find_program_address`, in the old shape: at most 15 seeds, every
+seed descriptor accepted, an off-curve bump found, and the address then the bump written. -/
+theorem sysTry_ok0 {arr n prog out bump : UInt64} {s t : SvmState}
+    (hnw : out.toNat + 32 ≤ 2 ^ 64)
+    (h : sysTryFindProgramAddress arr n prog out bump s = .ok 0 t) :
+    n ≤ 15 ∧ s.seedLensOk arr n.toNat = true ∧ ∃ hh bb, s.findBump arr n prog 255 = some (hh, bb) ∧
+      t = (s.writeBytes out hh).writeU8 bump bb := by
+  by_cases hout : out = 0
+  · subst hout; unfold sysTryFindProgramAddress at h; simp at h
+  by_cases hbump : bump = 0
+  · subst hbump; unfold sysTryFindProgramAddress at h; simp at h
+  by_cases hprog : prog = 0
+  · subst hprog; unfold sysTryFindProgramAddress at h; simp at h
+  by_cases harr : n ≠ 0 ∧ arr = 0
+  · unfold sysTryFindProgramAddress at h; simp [harr.1, harr.2] at h
+  by_cases hov : out.toNat ≤ bump.toNat ∧ bump.toNat < out.toNat + 32
+  · unfold sysTryFindProgramAddress at h; simp [hov] at h
+  rw [sysTry_eq arr n prog out bump s hout hbump hprog (fun hn ha => harr ⟨hn, ha⟩) hov hnw] at h
+  by_cases c : n > 15
+  · simp [c] at h
+  by_cases c2 : s.seedLensOk arr n.toNat = true
+  · simp only [c, c2, decide_false, Bool.not_true, Bool.or_false, Bool.false_eq_true,
+      ite_false] at h
+    refine ⟨UInt64.not_lt.mp c, c2, ?_⟩
+    generalize hf : s.findBump arr n prog 255 = r at h
+    cases r with
+    | none => simp at h
+    | some x =>
+      obtain ⟨hh, bb⟩ := x
+      simp only [SvmStep.ok.injEq] at h
+      exact ⟨hh, bb, rfl, h.2.symm⟩
+  · simp [c2] at h
+
+/-- Any non-`0` outcome of `sol_try_find_program_address` leaves the state unchanged; when the
+seeds are accepted and no bump is off curve, the outcome is `1`. -/
+theorem sysTry_none {arr n prog out bump : UInt64} {s : SvmState}
+    (hok : s.seedLensOk arr n.toNat = true) (hf : s.findBump arr n prog 255 = none) :
+    sysTryFindProgramAddress arr n prog out bump s = .ok 1 s := by
+  unfold sysTryFindProgramAddress
+  split
+  · rfl
+  · rw [decode_eq, if_pos hok]
+    simp only [tryFindPdaDecoded, tryFindPda]
+    rw [← findBump_eq_loop, hf]
+    rfl
+
 end LeanSVM

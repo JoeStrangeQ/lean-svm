@@ -18,24 +18,22 @@ theorem bind_assoc' {α β γ : Type} (m : SolanaM α) (g : α → SolanaM β) (
   cases m s <;> rfl
 
 theorem findPda_bind_ok {β : Type} {arr n prog out bump : UInt64} {f : Unit → SolanaM β}
-    {s t : SvmState} {b : β} (h : (findPda arr n prog out bump >>= f) s = .ok b t) :
+    {s t : SvmState} {b : β} (h : (findPda arr n prog out bump >>= f) s = .ok b t)
+    (hnw : out.toNat + 32 ≤ 2 ^ 64) :
     n ≤ 15 ∧ s.seedLensOk arr n.toNat = true ∧ ∃ hh bb, s.findBump arr n prog 255 = some (hh, bb) ∧
       f () ((s.writeBytes out hh).writeU8 bump bb) = .ok b t := by
   unfold findPda at h
   rw [bind_assoc'] at h
-  simp only [Bind.bind, SolanaM.bind, tryFindProgramAddress, sysTryFindProgramAddress] at h
-  by_cases c1 : n > 15
-  · simp [c1, SolanaM.require, SolanaM.fail] at h
-  by_cases c2 : s.seedLensOk arr n.toNat = true
-  · simp only [c1, c2, decide_false, Bool.not_true, Bool.or_false, Bool.false_eq_true,
-      ite_false] at h
-    refine ⟨UInt64.not_lt.mp c1, c2, ?_⟩
-    cases hf : s.findBump arr n prog 255 with
-    | none => simp [hf, SolanaM.require, SolanaM.fail] at h
-    | some x =>
-      obtain ⟨hh, bb⟩ := x
-      exact ⟨hh, bb, rfl, by simpa [hf, SolanaM.require, SolanaM.pure] using h⟩
-  · simp [c2, SolanaM.require, SolanaM.fail] at h
+  simp only [Bind.bind, SolanaM.bind, tryFindProgramAddress] at h
+  generalize hr : sysTryFindProgramAddress arr n prog out bump s = r at h
+  cases r with
+  | err c s1 => cases h
+  | ok rc s1 =>
+    by_cases hrc : rc = 0
+    · subst hrc
+      obtain ⟨hn, hok, hh, bb, hf, rfl⟩ := sysTry_ok0 hnw hr
+      exact ⟨hn, hok, hh, bb, hf, by simpa [SolanaM.require, SolanaM.pure] using h⟩
+    · simp [hrc, SolanaM.require, SolanaM.fail] at h
 
 /-- Two seeds `(lit, len)`, `(k, 32)` at `arr`: the bump search is Solanalib's
 `findProgramAddressBytes` on those two byte strings. -/
@@ -62,10 +60,7 @@ theorem findBump_len {S : SvmState} {arr n prog : UInt64} :
     · cases e; exact Sha256.hash_length _
 
 theorem writeBytes_isOnCurve (S : SvmState) (p : UInt64) (bs : List UInt8) :
-    (S.writeBytes p bs).isOnCurve = S.isOnCurve := by
-  induction bs generalizing S p with
-  | nil => rfl
-  | cons b bs ih => simp only [SvmState.writeBytes]; rw [ih]; rfl
+    (S.writeBytes p bs).isOnCurve = S.isOnCurve := SvmState.isOnCurve_indep _ _
 
 /-- After `findPda` wrote `hh` at `out` and the bump at `out + 32`, the 32 bytes at `out`. -/
 theorem readBytes_after_find (S : SvmState) (out : UInt64) (hh : List UInt8) (bb : UInt8)
@@ -123,7 +118,7 @@ theorem init_core {s S1 S2 S3 : SvmState} {mk prog v c : UInt64} {hh1 hh2 : List
   have ag3 : Agree S2 S3 := by rw [e3]; exact agree_after_find _ _ _ _ l2 (by decide)
   have p1 : primsOf S1 = primsOf s := by unfold primsOf; rw [curve]
   have c2 : S2.isOnCurve = S1.isOnCurve := by
-    rw [e2]; exact writeBytes_isOnCurve S1 0x200000F40 hh1
+    exact SvmState.isOnCurve_indep _ _
   have p2 : primsOf S2 = primsOf s := by unfold primsOf; rw [c2, curve]
   -- the validation address
   obtain ⟨bv, hv, -⟩ := findBump_two d0 d1 d2 d3 ok1 f1
@@ -185,7 +180,7 @@ theorem initSeeds_agree (S : SvmState) (mk : UInt64) : Agree S (initSeeds S mk) 
   memsimp
 
 theorem initSeeds_curve (S : SvmState) (mk : UInt64) :
-    (initSeeds S mk).isOnCurve = S.isOnCurve := rfl
+    (initSeeds S mk).isOnCurve = S.isOnCurve := SvmState.isOnCurve_indep _ _
 
 /-- Read one descriptor word of `initSeeds`. -/
 macro "seedword" : tactic =>
@@ -225,17 +220,23 @@ theorem init_stores {β : Type} (S : SvmState) (mk : UInt64) (f : Unit → Solan
       seedDesc 0x200000F10 1 mk 32 >>= fun _ =>
       seedDesc 0x200000F10 2 0x200000F88 1 >>= f) S = f () (initSeeds S mk) := rfl
 
-/-- `findPda` then a continuation, as a case split on the bump search. -/
+/-- `findPda` then a continuation, as a case split on the bump search. Upstream's syscall also
+rejects null pointers, a null seed array and a bump byte inside the address. -/
 theorem findPda_bind_run {β : Type} (arr n prog out bump : UInt64) (f : Unit → SolanaM β)
-    (S : SvmState) (hn : n ≤ 15) (hok : S.seedLensOk arr n.toNat = true) :
+    (S : SvmState) (hn : n ≤ 15) (hok : S.seedLensOk arr n.toNat = true)
+    (hout : out ≠ 0) (hbump : bump ≠ 0) (hprog : prog ≠ 0) (harr : n ≠ 0 → arr ≠ 0)
+    (hov : ¬ (out.toNat ≤ bump.toNat ∧ bump.toNat < out.toNat + 32))
+    (hnw : out.toNat + 32 ≤ 2 ^ 64) :
     (findPda arr n prog out bump >>= f) S =
       match S.findBump arr n prog 255 with
       | none => .err Err.invalidSeeds S
       | some (hh, bb) => f () ((S.writeBytes out hh).writeU8 bump bb) := by
   have c1 : decide (n > 15) = false := by simp [UInt64.not_lt.mpr hn]
-  simp only [findPda, Bind.bind, SolanaM.bind, tryFindProgramAddress, sysTryFindProgramAddress,
-    c1, hok, Bool.not_true, Bool.or_false, Bool.false_eq_true, ite_false]
-  cases S.findBump arr n prog 255 with
+  simp only [findPda, Bind.bind, SolanaM.bind, tryFindProgramAddress]
+  rw [sysTry_eq arr n prog out bump S hout hbump hprog harr hov hnw]
+  simp only [c1, hok, Bool.not_true, Bool.or_false, Bool.false_eq_true, ite_false]
+  generalize S.findBump arr n prog 255 = r
+  cases r with
   | none => rfl
   | some x => obtain ⟨hh, bb⟩ := x; rfl
 
@@ -250,17 +251,17 @@ theorem pubkeyEq_require_run {β : Type} (p q : Ptr) (e : UInt64) (f : Unit → 
   · simp only [h, Bool.false_eq_true, ite_false]
     simp [Bool.eq_false_iff.mpr h, SolanaM.require, SolanaM.fail, Bind.bind, SolanaM.bind]
 
-theorem initSeeds_lensV (S : SvmState) (mk : UInt64) :
+theorem initSeeds_lensV (S : SvmState) (mk : UInt64) (hmk : mk ≠ 0) :
     (initSeeds S mk).seedLensOk 0x200000ED8 (UInt64.toNat 2) = true := by
-  obtain ⟨_, w1, _, w3, _⟩ := initSeeds_words S mk
-  simp only [UInt64.reduceToNat, SvmState.seedLensOk, UInt64.reduceAdd, w1, w3]
-  decide
+  obtain ⟨w0, w1, w2, w3, _⟩ := initSeeds_words S mk
+  simp only [UInt64.reduceToNat, SvmState.seedLensOk, UInt64.reduceAdd, w0, w1, w2, w3]
+  simp [hmk]
 
 theorem initSeeds_lensC (S : SvmState) (mk : UInt64) (hh : List UInt8) (b : UInt8)
-    (hl : hh.length = 32) :
+    (hl : hh.length = 32) (hmk : mk ≠ 0) :
     (((initSeeds S mk).writeBytes 0x200000F40 hh).writeU8 0x200000F60 b).seedLensOk 0x200000F10
       (UInt64.toNat 2) = true := by
-  obtain ⟨_, _, _, _, _, w5, _, w7⟩ := initSeeds_words S mk
+  obtain ⟨_, _, _, _, w4, w5, w6, w7⟩ := initSeeds_words S mk
   have r : ∀ p : UInt64, p.toNat + 8 ≤ 0x200000F40 →
       (((initSeeds S mk).writeBytes 0x200000F40 hh).writeU8 0x200000F60 b).readU64 p =
         (initSeeds S mk).readU64 p :=
@@ -268,20 +269,28 @@ theorem initSeeds_lensC (S : SvmState) (mk : UInt64) (hh : List UInt8) (b : UInt
       mem_after_find _ _ _ _ _ hl (by decide) (Or.inl (by simp only [UInt64.reduceToNat]; omega)))
   have a := r 0x200000F18 (by decide)
   have b' := r 0x200000F28 (by decide)
-  simp only [UInt64.reduceToNat, SvmState.seedLensOk, UInt64.reduceAdd, a, b', w5, w7]
-  decide
+  have a0 := r 0x200000F10 (by decide)
+  have b0 := r 0x200000F20 (by decide)
+  simp only [UInt64.reduceToNat, SvmState.seedLensOk, UInt64.reduceAdd, a, b', a0, b0, w4, w5, w6,
+    w7]
+  simp [hmk]
 
+/-- `findPda` succeeded and the bump search found `(hh, bb)`: the continuation ran on the state
+with the address and bump written. -/
 theorem findPda_bind_some {β : Type} {arr n prog out bump : UInt64} {f : Unit → SolanaM β}
-    {S : SvmState} {hh : List UInt8} {bb : UInt8} (hn : n ≤ 15)
-    (hok : S.seedLensOk arr n.toNat = true) (hf : S.findBump arr n prog 255 = some (hh, bb)) :
-    (findPda arr n prog out bump >>= f) S = f () ((S.writeBytes out hh).writeU8 bump bb) := by
-  rw [findPda_bind_run _ _ _ _ _ _ _ hn hok, hf]
+    {S T : SvmState} {b : β} {hh : List UInt8} {bb : UInt8}
+    (hf : S.findBump arr n prog 255 = some (hh, bb))
+    (h : (findPda arr n prog out bump >>= f) S = .ok b T) (hnw : out.toNat + 32 ≤ 2 ^ 64) :
+    f () ((S.writeBytes out hh).writeU8 bump bb) = .ok b T := by
+  obtain ⟨-, -, hh', bb', hf', e⟩ := findPda_bind_ok h hnw
+  rw [hf] at hf'; cases hf'; exact e
 
 theorem findPda_bind_none {β : Type} {arr n prog out bump : UInt64} {f : Unit → SolanaM β}
-    {S : SvmState} (hn : n ≤ 15) (hok : S.seedLensOk arr n.toNat = true)
+    {S : SvmState} (_hn : n ≤ 15) (hok : S.seedLensOk arr n.toNat = true)
     (hf : S.findBump arr n prog 255 = none) :
     (findPda arr n prog out bump >>= f) S = .err Err.invalidSeeds S := by
-  rw [findPda_bind_run _ _ _ _ _ _ _ hn hok, hf]
+  simp only [findPda, Bind.bind, SolanaM.bind, tryFindProgramAddress, sysTry_none hok hf]
+  rfl
 
 theorem pubkeyEq_require_true {β : Type} {p q : Ptr} {e : UInt64} {f : Unit → SolanaM β}
     {S : SvmState} (hk : keyEq S p q = true) :
@@ -333,11 +342,11 @@ theorem walletBuf_lit (S : SvmState) (mk wk : UInt64) :
   memsimp
   decide
 
-theorem walletBuf_lens (S : SvmState) (mk wk : UInt64) :
+theorem walletBuf_lens (S : SvmState) (mk wk : UInt64) (hmk : mk ≠ 0) (hwk : wk ≠ 0) :
     (walletBuf S mk wk).seedLensOk 0x200000F80 (UInt64.toNat 3) = true := by
-  obtain ⟨_, w1, _, w3, _, w5⟩ := walletBuf_words S mk wk
-  simp only [UInt64.reduceToNat, SvmState.seedLensOk, UInt64.reduceAdd, w1, w3, w5]
-  decide
+  obtain ⟨w0, w1, w2, w3, w4, w5⟩ := walletBuf_words S mk wk
+  simp only [UInt64.reduceToNat, SvmState.seedLensOk, UInt64.reduceAdd, w0, w1, w2, w3, w4, w5]
+  simp [hmk, hwk]
 
 /-- Three seeds `(lit, len)`, `(k1, 32)`, `(k2, 32)` at `arr`. -/
 theorem findBump_three {S : SvmState} {arr prog lit len k1 k2 : UInt64} {hh : List UInt8}
@@ -360,6 +369,7 @@ theorem findBump_three {S : SvmState} {arr prog lit len k1 k2 : UInt64} {hh : Li
 theorem wallet_core {s S0 S2 : SvmState} {mk wk prog e : UInt64} {hh : List UInt8} {bb : UInt8}
     (ag : Agree s S0) (curve : S0.isOnCurve = s.isOnCurve)
     (f : (walletBuf S0 mk wk).findBump 0x200000F80 3 prog 255 = some (hh, bb))
+    (hok : (walletBuf S0 mk wk).seedLensOk 0x200000F80 (UInt64.toNat 3) = true)
     (e2 : S2 = ((walletBuf S0 mk wk).writeBytes 0x200000FC8 hh).writeU8 0x200000FE8 bb)
     (ke : keyEq S2 0x200000FC8 e = true)
     (Rmk : OffStackRange mk 32) (Rwk : OffStackRange wk 32) (Rprog : OffStackRange prog 32)
@@ -368,10 +378,10 @@ theorem wallet_core {s S0 S2 : SvmState} {mk wk prog e : UInt64} {hh : List UInt
       [ascii "wallet", s.readBytes mk 32, s.readBytes wk 32] (s.readBytes prog 32) =
         some (s.readBytes e 32, bn) := by
   obtain ⟨w0, w1, w2, w3, w4, w5⟩ := walletBuf_words S0 mk wk
-  obtain ⟨bn, hb⟩ := findBump_three w0 w1 w2 w3 w4 w5 (walletBuf_lens S0 mk wk) f
+  obtain ⟨bn, hb⟩ := findBump_three w0 w1 w2 w3 w4 w5 hok f
   have ag1 := ag.trans (walletBuf_agree S0 mk wk)
   have p1 : primsOf (walletBuf S0 mk wk) = primsOf s := by
-    unfold primsOf; rw [show (walletBuf S0 mk wk).isOnCurve = S0.isOnCurve from rfl, curve]
+    unfold primsOf; rw [SvmState.isOnCurve_indep (walletBuf S0 mk wk) S0, curve]
   rw [p1, show UInt64.toNat 6 = 6 from rfl, walletBuf_lit, readBytes_agree ag1 Rmk,
     readBytes_agree ag1 Rwk, readBytes_agree ag1 Rprog] at hb
   have l := findBump_len 255 _ _ f
