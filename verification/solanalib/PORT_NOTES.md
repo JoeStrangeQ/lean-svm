@@ -31,6 +31,48 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 - `SvmState.isOnCurve` is `@[irreducible]` (use `SvmState.isOnCurve_eq`), so no tactic or
   kernel check evaluates the curve decoder.
 
+- `findPda_bind_ok` (ChecksPda): new hypothesis `out.toNat + 32 ≤ 2 ^ 64` (upstream writes the
+  bump before the address; the old write order is recovered only without wrap-around). All
+  callers pass concrete stack addresses.
+- `findPda_bind_some` (ChecksPda): was an equation from `seedLensOk` + `findBump = some`; now an
+  implication from a successful run (`... = .ok b T → f () ... = .ok b T`), because upstream
+  also fails on null pointers/overlap that the old lemma did not see. `findPda_bind_run` gains
+  the guard hypotheses (`out, bump, prog ≠ 0`, seed array non-null, no overlap, no wrap).
+- `initSeeds_lensV`, `initSeeds_lensC`, `walletBuf_lens` (ChecksPda): new hypotheses `mk ≠ 0`
+  (and `wk ≠ 0`): upstream rejects a non-empty seed with a null pointer. The handler proofs no
+  longer use them; they take the seed check from the successful `findPda` instead
+  (`findPda_bind_ok`), so `initialize_ok_pda`, `setWallet_ok_pda` and the frame theorems keep
+  their statements.
+- `wallet_core` (ChecksPda): new hypothesis `hok` (seed check of the wallet buffer), supplied by
+  the successful `findPda`.
+- `sha256_bind` (PdaRead): new hypothesis `vp.toNat % 8 = 0` (upstream alignment check).
+- `memZeroBytes_apply`, `memCopyBytes_apply` (SysModelMem): same statements, new proofs for the
+  closed-form upstream definitions.
+- `lean_transfer` (SysModelLean): acceptance was `src.isWritable ∧ dst.isWritable ∧ funds ∧ no
+  overflow`; now `transferAuth` (callee-side signer and writable flags from the meta table,
+  `from` holds no data, `from` System-owned) `∧ funds ∧ no overflow`. Effects unchanged.
+- `lean_allocate`: acceptance was `writable ∧ dataLen = 0 ∧ space ≤ 10240`; now
+  `allocateAuth` (signer, writable, no data, System-owned) `∧ space ≤ 10240 ∧ tx budget
+  (txDataAllocated + space ≤ 20 MiB)`. Effects unchanged.
+- `lean_assign`: new hypothesis `memEq32 owner request = false` (upstream takes Agave's no-op
+  path when the owner is unchanged); acceptance was `writable`, now `assignAuth` (signer,
+  writable, System-owned, all-zero data). Effects unchanged.
+- `lean_transfer_commit`, `lean_allocate_commit`, `lean_assign_commit`: were
+  `commit mem inv r = r` for the old byte-mask writeback; now
+  `r.1 = 0 → writeback mem r.2 inv = r.2` for upstream's per-account write windows
+  (`cpiWriteWindowOf`). Upstream's separate per-transaction data-growth check is not covered.
+- `sysInvokeSignedC_commit` replaced by `sysInvokeSignedC_reject` (a rejecting callee leaves the
+  state unchanged); the old equation does not hold for the new commit (privilege check,
+  growth budget, return data).
+- `transfer_sim`, `allocate_sim`, `assign_sim` (SysModelSim): the preconditions
+  `TransferPre`/`AllocatePre`/`AssignPre` (checks old lean-svm skipped) are replaced by field
+  correspondences (`TransferFields`, `AllocFields`, `AssignFields`: signer/writable as the
+  callee sees them, data length, System ownership, zeroed data). Upstream lean-svm now makes
+  those checks itself, so the simulations no longer need them as assumptions.
+  `allocate_sim` keeps a budget assumption on both sides (`AllocatePre` is now only Agave's
+  budget; `hbud` is lean-svm's). `assign_sim` assumes the request changes the owner on both
+  sides (`hne`, `hown`) instead of `w ≠ systemProgram`.
+
 ## Dropped or false theorems
 
 - `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of
@@ -44,4 +86,6 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 
 ## Status
 
-- Builds: `Steps`, `PdaModel`, `Rent`, `StackFrame`, `Bridge`, `Pda`.
+- Witnesses (`WitnessInit`): the derived keys now use the canonical bumps under the Ed25519
+  test (validation 251, config 255, wallet 252, found by `#eval tryFindPda`), and the witness
+  states set `callerProgramId := wProg` (upstream checks PDA signers against the caller).
