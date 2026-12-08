@@ -1,6 +1,6 @@
 # The compiled hook against Solanalib's sBPF model
 
-Checks that `build/transfer_hook.so` (SBPF v3, 16,416 bytes, sha256 `3a5df890…b08f`) does what
+Checks that `build/transfer_hook.so` (SBPF v3, 16,640 bytes, sha256 `0c56ee6c…383a`) does what
 the Lean source says. Solanalib's `Solanalib.SBPF` model covers sBPF v1/v2 only, so this project
 adds a small SBPF v3 layer and runs the real bytes. This is evidence, not a proof that the
 compiler is correct.

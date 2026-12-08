@@ -7,8 +7,8 @@ Everything here is a Lean proof checked by the kernel. The only axioms used are 
 `Classical.choice` and `Quot.sound` (checked by a build target, see below). There is no
 `sorry`, no `native_decide`, no `bv_decide` and no axiom of our own.
 
-The hook itself is unchanged. `build/transfer_hook.so` has 16,416 bytes and sha256
-`3a5df890fc6538c6ccff6d11d0ad66287f29d6f02f9a3861a460a7dd4300b08f`.
+The hook itself is unchanged. `build/transfer_hook.so` has 16,640 bytes and sha256
+`0c56ee6c00beb0849b3529adaa693f2821bf60a0971d37ca0dea2a70dd67383a`.
 
 Names are in the `HookVerif` namespace; files are in `HookVerif/`. "At entry" means read from
 the memory the program starts with. "Memory level" means lean-svm's byte memory during one
