@@ -99,6 +99,14 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
   request) instead of the removed `AssignPre`. `control_assignPre_needs_zero` →
   `control_assign_needs_zero` (the zeroed-data fact fails without `Allocate`).
 
+- Witness and control states (`CfWitnessSetWalletNew`, `ControlsPda`) set
+  `callerProgramId := wProg`; `CpiSymWitness` sets the signer/writable record bytes of its
+  accounts (upstream rejects privilege escalation before calling the callee).
+- `ControlsPda`: the wrong-address accounts of `iStateBad` / `swStateBad` now sign themselves
+  (record signer byte 1). Without that, upstream's CPI privilege check already rejects the
+  no-address-check copies, so `control_initNoPda_ok` / `control_swNoPda_ok` would be false.
+  `initBad_facts` / `swBad_facts` use the canonical bumps (251, 252).
+
 ## Dropped or false theorems
 
 - `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of
