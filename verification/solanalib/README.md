@@ -190,26 +190,25 @@ Controls `control_noAddressCheck_breaks`, `control_configAnywhere_not_step`.
 | --- | --- | --- |
 | `lean_transfer`, `lean_allocate`, `lean_assign`, `…_commit` | `SysModelLean.lean` | lean-svm's callee in closed form: when it accepts, what it changes, and that the writeback keeps it |
 | `sol_transfer_ok_iff`, `sol_allocate_ok_iff`, `sol_assign_ok_iff`, `…_effect` | `SysModelSol.lean` | Solanalib's System program in closed form |
-| `transfer_sim`, `allocate_sim`, `assign_sim` | `SysModelSim.lean` | when account fields agree and `TransferPre` / `AllocatePre` / `AssignPre` hold (the checks Agave makes and lean-svm skips), both accept the same requests and leave the same lamports, data and owner |
+| `transfer_sim`, `allocate_sim`, `assign_sim` | `SysModelSim.lean` | when the account fields agree as the callee sees them (`TransferFields` / `AllocFields` / `AssignFields`: signer, writable, data, System owner), with the data-growth budget available (Allocate) and a changed owner (Assign), both accept the same requests and leave the same lamports, data and owner |
 | `br_transfer_words`, `br_allocate_words`, `br_assign_words`, `br_systemTransfer_words` | `BrSysWords.lean` | the request bytes the hook sends (`systemTransfer_req` etc.) give the op word, amount and owner bytes the simulations read at the data pointer |
 | `br_transfer_sim_req`, `br_allocate_sim_req`, `br_assign_sim_req` | `BrSysWords.lean` | each simulation applied to the hook's request, with those word hypotheses discharged |
-| `topup_keeps_pda`, `allocate_gives_assignPre` | `SysModelHook.lean` | inside `createPdaAccount`, each step keeps the next step's precondition |
+| `topup_keeps_pda`, `allocate_gives_assign` | `SysModelHook.lean` | inside `createPdaAccount`, each step keeps what the next step's simulation reads |
 
 Witnesses `transfer_witness`, `allocate_witness`, `assign_witness` (`SysModelWitness.lean`).
-Control `control_assignPre_needs_zero`. Divergences: see Findings.
+Control `control_assign_needs_zero`. Agreement on rejection: `rej_*` (see Findings).
 
 ## Findings
 
-1. **lean-svm's System callee accepts more than Agave.** It accepts a Transfer from a payer
-   that holds data (`div_transfer_from_has_data`) or is not System-owned
-   (`div_transfer_from_not_system`); Agave rejects both. LiteSVM confirms the first on the
-   real runtime (`svm-runner/src/transfer_hook.rs`, `test_system_model_payer`). Other cases in
-   `SysModelWitness.lean`: Transfer without signer (`div_transfer_no_signer`), Allocate of a
-   non-System account (`div_allocate_not_system`) or past the 20 MiB budget
-   (`div_allocate_budget`), Assign with data (`div_assign_nonzero_data`) or of a non-System
-   account (`div_assign_not_system`), and no CPI privilege check (`div_privilege`). All go
-   model-accepts / chain-rejects, except `div_assign_noop_readonly` (Agave accepts an Assign
-   to the current owner of a read-only account, lean-svm rejects), which the hook cannot reach.
+1. **lean-svm's System callee now makes Agave's checks.** Older lean-svm accepted a Transfer
+   from a payer that holds data or is not System-owned, a Transfer without signer, an Allocate
+   of a non-System account or past the 20 MiB budget, an Assign with data or of a non-System
+   account, and skipped the CPI privilege check. Upstream lean-svm rejects all of these, like
+   Agave: `rej_transfer_from_has_data`, `rej_transfer_from_not_system`,
+   `rej_transfer_no_signer`, `rej_allocate_not_system`, `rej_allocate_budget`,
+   `rej_assign_nonzero_data`, `rej_assign_not_system` (`SysModelWitness.lean`). Both accept an
+   Assign to the current owner of a read-only account (`agree_assign_noop_readonly`).
+   `div_privilege` shows Solanalib's privilege check.
 2. **`UpdateExtraAccountMetaList` can fail after its own writes.** On shrink it resizes the
    list account and sets its lamports, then adds the excess to the payer with an overflow
    check. If that check fails it returns an error with the changes in memory
@@ -252,7 +251,7 @@ Control `control_assignPre_needs_zero`. Divergences: see Findings.
 | Item | Reason |
 | --- | --- |
 | `RunLinkC` | Solanalib has no link between its program runs and lean-svm. Assumption by design. |
-| Signer seeds in memory = seeds + bump of the derived address | Proven: the seeds + bump the hook derives give the account key (`br_initialize_create`, `br_setWallet_create`). Not proven: that the seed array read at `invoke_signed` (signer struct at `0x200000E90` / `0x200000EA0` pointing to `(0x200000ED8, 3)` / `(0x200000F10, 3)`; third seed is the bump byte at `0x200000F60` / `0x200000F88`) still holds those bytes when `createPdaAccount` makes its CPIs. Needs a stack frame through `getRentExemptMinimum` and the transfer CPI inside `createPdaAccount`. lean-svm's callee ignores seeds anyway (`div_privilege`). |
+| Signer seeds in memory = seeds + bump of the derived address | Proven: the seeds + bump the hook derives give the account key (`br_initialize_create`, `br_setWallet_create`). Not proven: that the seed array read at `invoke_signed` (signer struct at `0x200000E90` / `0x200000EA0` pointing to `(0x200000ED8, 3)` / `(0x200000F10, 3)`; third seed is the bump byte at `0x200000F60` / `0x200000F88`) still holds those bytes when `createPdaAccount` makes its CPIs. Needs a stack frame through `getRentExemptMinimum` and the transfer CPI inside `createPdaAccount`. Upstream lean-svm checks the seeds at the CPI (`cpiPrivilegesValid`). |
 | `SetWallet` memory-level fail-after-write | Not separately witnessed; same helper as `Initialize`. |
 | Solanalib's CPI privilege check | Not applied to the hook's CPIs. |
 | Token-2022 side | Execution of the token CPI and Token-2022's account order for admin instructions are not modelled. |
