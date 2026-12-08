@@ -66,14 +66,19 @@ theorem EnvKeep.sha256 (v l out : UInt64) : EnvKeep (sha256 v l out) :=
     change sysSha256 v l out s = _ at h
     unfold sysSha256 at h
     split at h
-    · cases h; exact ⟨rfl, rfl, rfl⟩
+    · cases h
     · cases h; exact writeBytes_env _ _ _⟩
 
 theorem EnvKeep.getRent (p : UInt64) : EnvKeep (getRent p) :=
   ⟨fun s _ t h => by
     change sysGetRent p s = _ at h
     unfold sysGetRent at h
-    split at h <;> (cases h; exact ⟨rfl, rfl, rfl⟩)⟩
+    by_cases c0 : (p == 0) = true
+    · rw [if_pos c0] at h; cases h; exact ⟨rfl, rfl, rfl⟩
+    rw [if_neg c0] at h
+    by_cases c1 : (decide (p.toNat ≥ ACC_MEM_LO.toNat) || p.toNat % 8 != 0) = true
+    · rw [if_pos c1] at h; cases h
+    · rw [if_neg c1] at h; cases h; exact writeBytes_env _ _ _⟩
 
 macro "envkeep" : tactic =>
   `(tactic| repeat' (first
@@ -100,18 +105,24 @@ theorem getRentExemptMinimum_sp {space : UInt64} {s t : SvmState} {v : UInt64}
   rw [aligned24] at h1
   obtain ⟨rc, s2, h2, h⟩ := bind_ok h1
   unfold getRent sysGetRent at h2
-  split at h2
-  · cases h2
+  by_cases c0 : (s.stackSp - 24 == 0) = true
+  · rw [if_pos c0] at h2
+    cases h2
     obtain ⟨hc, _⟩ := require_bind_ok h
     exact absurd hc (by decide)
-  · cases h2
+  rw [if_neg c0] at h2
+  by_cases c1 : (decide ((s.stackSp - 24).toNat ≥ ACC_MEM_LO.toNat) ||
+      (s.stackSp - 24).toNat % 8 != 0) = true
+  · rw [if_pos c1] at h2; cases h2
+  · rw [if_neg c1] at h2
+    cases h2
     obtain ⟨_, h⟩ := require_bind_ok h
     loads at h
     obtain ⟨_, h⟩ := require_bind_ok h
     obtain ⟨_, h⟩ := require_bind_ok h
     obtain ⟨_, h⟩ := require_bind_ok h
     cases h
-    rfl
+    rw [writeBytes_stackSp]
 
 theorem env_pdaMatches3 (e l n k b p : Ptr) : EnvKeep (pdaMatches3 e l n k b p) := by
   unfold pdaMatches3; envkeep
