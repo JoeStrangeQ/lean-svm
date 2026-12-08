@@ -61,7 +61,7 @@ theorem cf_allocAssign_ok (sys pda : AccountView) (space owner sig : UInt64) (S 
   have hb1 : S1.stackSp.toNat = S.stackSp.toNat - 128 := by rw [sp1]; exact sp_sub _ _ (by simp only [STACK_LO, UInt64.reduceToNat]; omega)
   have ks1 : CfSysKey S1.mem (sys + 8) := cf_sysKey_frame hsys (by omega) (fun x h1 h2 =>
     fr1 x (Or.inr (by simp only [STACK_HI]; omega)) (by rw [e40] at Ds; omega))
-  obtain ⟨sp2, env2, _, fr2, o0, o1, o2, o3⟩ :=
+  obtain ⟨sp2, env2, fr2, o0, o1, o2, o3⟩ :=
     cf_assign_ok sys pda owner sig S1 T (env1.1.trans hcpi) (by rw [hb1]; simp only [STACK_LO]; omega)
       (by rw [hb1]; simp only [STACK_HI]; omega) (by simp only [OffStackRange, STACK_HI]; omega)
       (by simp only [OffStackRange, STACK_HI]; omega) (by simp only [OffStackRange, STACK_HI]; omega) ks1 h2
