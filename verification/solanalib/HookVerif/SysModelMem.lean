@@ -118,20 +118,33 @@ theorem add_wraps_iff (x y : UInt64) : x + y < x ↔ 2 ^ 64 ≤ x.toNat + y.toNa
       rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
     rw [this]; omega
 
+/-- Upstream's closed-form range test: for a non-wrapping range, `(q - p).toNat < n` is
+membership in `[p, p + n)`. -/
+theorem sub_toNat_lt_iff (p q : UInt64) (n : Nat) (hp : p.toNat + n < 2 ^ 64) :
+    (q - p).toNat < n ↔ p.toNat ≤ q.toNat ∧ q.toNat < p.toNat + n := by
+  rw [UInt64.toNat_sub]
+  have := q.toNat_lt
+  by_cases h : p.toNat ≤ q.toNat
+  · rw [show 2 ^ 64 - p.toNat + q.toNat = (q.toNat - p.toNat) + 2 ^ 64 by omega,
+      Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    omega
+  · rw [Nat.mod_eq_of_lt (by omega)]; omega
+
+theorem sub_toNat_of_le (p q : UInt64) (h : p.toNat ≤ q.toNat) :
+    (q - p).toNat = q.toNat - p.toNat := by
+  rw [UInt64.toNat_sub]
+  have := q.toNat_lt
+  rw [show 2 ^ 64 - p.toNat + q.toNat = (q.toNat - p.toNat) + 2 ^ 64 by omega,
+    Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+
 theorem memZeroBytes_apply (m : UInt64 → UInt8) :
     ∀ (n : Nat) (p q : UInt64), p.toNat + n < 2 ^ 64 →
-      memZeroBytes m p n q = if p.toNat ≤ q.toNat ∧ q.toNat < p.toNat + n then 0 else m q
-  | 0, p, q, _ => by simp [memZeroBytes]; omega
-  | n + 1, p, q, hp => by
-    unfold memZeroBytes
-    have t : (p + 1).toNat = p.toNat + 1 := toNat_add_lit p 1 (by omega) (by omega)
-    rw [memZeroBytes_apply (memWriteU8 m p 0) n (p + 1) q (by omega), t, memWriteU8_apply]
-    by_cases h1 : p.toNat + 1 ≤ q.toNat ∧ q.toNat < p.toNat + 1 + n
-    · rw [if_pos h1, if_pos (by omega)]
-    · rw [if_neg h1]
-      by_cases h2 : q.toNat = p.toNat
-      · rw [if_pos h2, if_pos (by omega)]
-      · rw [if_neg h2, if_neg (by omega)]
+      memZeroBytes m p n q = if p.toNat ≤ q.toNat ∧ q.toNat < p.toNat + n then 0 else m q := by
+  intro n p q hp
+  unfold memZeroBytes
+  by_cases h : p.toNat ≤ q.toNat ∧ q.toNat < p.toNat + n
+  · rw [if_pos ((sub_toNat_lt_iff p q n hp).mpr h), if_pos h]
+  · rw [if_neg (fun h' => h ((sub_toNat_lt_iff p q n hp).mp h')), if_neg h]
 
 /-- `memCopyBytes` from a source that does not overlap the destination. -/
 theorem memCopyBytes_apply (m : UInt64 → UInt8) :
@@ -140,27 +153,12 @@ theorem memCopyBytes_apply (m : UInt64 → UInt8) :
       memCopyBytes m d s n q =
         if d.toNat ≤ q.toNat ∧ q.toNat < d.toNat + n then
           m (s + UInt64.ofNat (q.toNat - d.toNat))
-        else m q
-  | 0, d, s, q, _, _, _ => by simp [memCopyBytes]; omega
-  | n + 1, d, s, q, hd, hs, hdis => by
-    unfold memCopyBytes
-    have td : (d + 1).toNat = d.toNat + 1 := toNat_add_lit d 1 (by omega) (by omega)
-    have ts : (s + 1).toNat = s.toNat + 1 := toNat_add_lit s 1 (by omega) (by omega)
-    rw [memCopyBytes_apply _ n (d + 1) (s + 1) q (by omega) (by omega) (by omega), td]
-    by_cases h1 : d.toNat + 1 ≤ q.toNat ∧ q.toNat < d.toNat + 1 + n
-    · rw [if_pos h1, if_pos (by omega)]
-      have hsrc' : (s + UInt64.ofNat (q.toNat - d.toNat)).toNat = s.toNat + (q.toNat - d.toNat) :=
-        toNat_add_lit _ _ (by omega) (by omega)
-      have hsrc : (s + 1 + UInt64.ofNat (q.toNat - (d.toNat + 1))).toNat =
-          s.toNat + 1 + (q.toNat - (d.toNat + 1)) := by
-        rw [toNat_add_lit _ _ (by omega) (by rw [ts]; omega), ts]
-      have heq : s + 1 + UInt64.ofNat (q.toNat - (d.toNat + 1)) =
-          s + UInt64.ofNat (q.toNat - d.toNat) := by
-        apply UInt64.toNat_inj.mp; rw [hsrc, hsrc']; omega
-      rw [heq, memWriteU8_apply, hsrc', if_neg (by omega)]
-    · rw [if_neg h1, memWriteU8_apply]
-      by_cases h2 : q.toNat = d.toNat
-      · rw [if_pos h2, if_pos (by omega), h2, Nat.sub_self]; simp
-      · rw [if_neg h2, if_neg (by omega)]
+        else m q := by
+  intro n d s q hd _ _
+  unfold memCopyBytes
+  dsimp only
+  by_cases h : d.toNat ≤ q.toNat ∧ q.toNat < d.toNat + n
+  · rw [if_pos ((sub_toNat_lt_iff d q n hd).mpr h), if_pos h, sub_toNat_of_le d q h.1]
+  · rw [if_neg (fun h' => h ((sub_toNat_lt_iff d q n hd).mp h')), if_neg h]
 
 end HookVerif.SysModel
