@@ -15,15 +15,27 @@ open Solanalib.Runtime
 
 /-! ## Transfer -/
 
-/-- The checks Agave's `Transfer` makes that lean-svm's callee does not: `from` signs, holds no
-data and is owned by the System program. -/
-def TransferPre (ts : TxState) (a0 : InstrAcct) : Prop :=
-  a0.signer = true ∧ (ts.acct a0.txIdx).data = [] ∧
-    (ts.acct a0.txIdx).owner = Ids.systemProgram
+/-- The account fields of the request agree with Solanalib's view of `from`: signer and
+writable flags as the callee sees them, data length and System ownership. -/
+structure TransferFields (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation)
+    (src dst : LeanSVM.CpiAccountInfo) (ts : TxState) (a0 a1 : InstrAcct) : Prop where
+  signer : a0.signer = cpiCalleeIsSigner mem inv 0 src
+  w0 : a0.writable = cpiCalleeIsWritable mem inv 0 src
+  w1 : a1.writable = cpiCalleeIsWritable mem inv 1 dst
+  len : (ts.acct a0.txIdx).data.length = src.dataLen.toNat
+  owner : (ts.acct a0.txIdx).owner = Ids.systemProgram ↔ memIsZero32 mem src.ownerPtr = true
 
-/-- **Transfer simulation.** Under `TransferPre`, lean-svm's callee accepts exactly the
-`Transfer` requests Solanalib's System program accepts, and the two leave the same lamports
-in `from` and `to`. -/
+theorem data_nil_iff {ts : TxState} {i : Nat} {n : UInt64}
+    (cL : (ts.acct i).data.length = n.toNat) : (ts.acct i).data = [] ↔ n = 0 := by
+  rw [← List.length_eq_zero_iff, cL]
+  constructor
+  · intro h; exact UInt64.toNat_inj.mp (by rw [h]; rfl)
+  · intro h; rw [h]; rfl
+
+/-- **Transfer simulation.** When the account fields agree (`TransferFields`), lean-svm's callee
+accepts exactly the `Transfer` requests Solanalib's System program accepts, and the two leave
+the same lamports in `from` and `to`. Upstream lean-svm checks the signer, empty data and
+System ownership of `from` itself, so no extra precondition is needed. -/
 theorem transfer_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (src dst : LeanSVM.CpiAccountInfo)
     (rest : List LeanSVM.CpiAccountInfo) (amt : UInt64)
     (hinfos : inv.infos = src :: dst :: rest) (hkey : SysKey mem inv.progKeyPtr)
@@ -36,8 +48,7 @@ theorem transfer_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (src
     (hi : a0.txIdx < ts.accts.length) (hj : a1.txIdx < ts.accts.length)
     (cS : (ts.acct a0.txIdx).lamports = (memReadU64 mem src.lamportsPtr).toNat)
     (cD : (ts.acct a1.txIdx).lamports = (memReadU64 mem dst.lamportsPtr).toNat)
-    (cw0 : a0.writable = src.isWritable) (cw1 : a1.writable = dst.isWritable)
-    (hn : 0 < amt.toNat) (pre : TransferPre ts a0) :
+    (cf : TransferFields mem inv src dst ts a0 a1) (hn : 0 < amt.toNat) :
     let r := defaultCpiHandler mem inv
     (r.1 = 0 ↔ ∃ ts', sysTransfer (sctx ts k [a0, a1] d rel) ts 0 1 amt.toNat = .ok ts') ∧
     ∀ ts', sysTransfer (sctx ts k [a0, a1] d rel) ts 0 1 amt.toNat = .ok ts' →
@@ -49,14 +60,14 @@ theorem transfer_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (src
   obtain ⟨liff, _, lacc⟩ := lean_transfer mem inv src dst rest amt hinfos hkey hlen hop hamt hs hd
     hdis
   have siff := sol_transfer_ok_iff ts k a0 a1 d rel amt.toNat hk hne hi hj hn
-  obtain ⟨p1, p2, p3⟩ := pre
   have hiff : r.1 = 0 ↔ ∃ ts', sysTransfer (sctx ts k [a0, a1] d rel) ts 0 1 amt.toNat = .ok ts' := by
     rw [siff, liff]
-    unfold SolTransferOk
-    rw [cw0, cw1, cS, cD]
+    unfold SolTransferOk transferAuth
+    simp only [Bool.and_eq_true, beq_iff_eq]
+    rw [cf.signer, cf.w0, cf.w1, cS, cD, data_nil_iff cf.len, cf.owner]
     constructor
-    · intro ⟨w0, w1, l, o⟩; exact ⟨p1, p2, l, p3, w0, w1, o⟩
-    · intro ⟨_, _, l, _, w0, w1, o⟩; exact ⟨w0, w1, l, o⟩
+    · intro ⟨⟨⟨⟨⟨g, w0⟩, w1⟩, z⟩, o⟩, l, ov⟩; exact ⟨g, z, l, o, w0, w1, ov⟩
+    · intro ⟨g, z, l, o, w0, w1, ov⟩; exact ⟨⟨⟨⟨⟨g, w0⟩, w1⟩, z⟩, o⟩, l, ov⟩
   refine ⟨hiff, fun ts' h => ?_⟩
   obtain ⟨e0, e1, fr⟩ := sol_transfer_effect ts ts' k a0 a1 d rel amt.toNat hne h
   obtain ⟨m0, m1, t0, t1, mf⟩ := lacc (hiff.mpr ⟨ts', h⟩)
@@ -66,16 +77,23 @@ theorem transfer_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (src
 
 /-! ## Allocate -/
 
-/-- The checks Agave's `Allocate` (with the CPI caller-sync growth bound for an empty account)
-makes that lean-svm's callee does not: the account signs, is owned by the System program, and
+/-- The check Agave's `Allocate` makes at caller sync that the request alone does not decide:
 the transaction's data-growth budget is not exhausted. -/
-def AllocatePre (ts : TxState) (a0 : InstrAcct) (s : Nat) : Prop :=
-  a0.signer = true ∧ (ts.acct a0.txIdx).owner = Ids.systemProgram ∧
-    ts.resizeDelta + (s : Int) ≤ (MAX_ACCOUNT_DATA_GROWTH_PER_TRANSACTION : Int)
+def AllocatePre (ts : TxState) (s : Nat) : Prop :=
+  ts.resizeDelta + (s : Int) ≤ (MAX_ACCOUNT_DATA_GROWTH_PER_TRANSACTION : Int)
 
-/-- **Allocate simulation.** Under `AllocatePre` and for `space ≤ 10240` (the bound both sides
-enforce: lean-svm's callee directly, Agave at caller sync, `updateCallerOne_growth`), the two
-accept exactly the same `Allocate` requests, and both leave `space` zero bytes. -/
+/-- The account fields of the request agree with Solanalib's view of the account. -/
+structure AllocFields (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation)
+    (acc : LeanSVM.CpiAccountInfo) (ts : TxState) (a0 : InstrAcct) : Prop where
+  signer : a0.signer = cpiCalleeIsSigner mem inv 0 acc
+  w : a0.writable = cpiCalleeIsWritable mem inv 0 acc
+  len : (ts.acct a0.txIdx).data.length = acc.dataLen.toNat
+  owner : (ts.acct a0.txIdx).owner = Ids.systemProgram ↔ memIsZero32 mem acc.ownerPtr = true
+
+/-- **Allocate simulation.** When the account fields agree (`AllocFields`), for
+`space ≤ 10240` (the bound both sides enforce) and with both sides' data-growth budgets
+available (`AllocatePre` for Agave, `hbud` for lean-svm), the two accept exactly the same
+`Allocate` requests, and both leave `space` zero bytes. -/
 theorem allocate_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (acc : LeanSVM.CpiAccountInfo)
     (rest : List LeanSVM.CpiAccountInfo) (space : UInt64)
     (hinfos : inv.infos = acc :: rest) (hkey : SysKey mem inv.progKeyPtr)
@@ -88,9 +106,9 @@ theorem allocate_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (acc
     (d3 : Apart (acc.lamportsPtr + 8) 8 acc.dataPtr 10240)
     (ts : TxState) (k : Nat) (a0 : InstrAcct) (d : Bytes) (rel : Release)
     (hk : ts.key k = Ids.systemProgram) (hx : a0.txIdx < ts.accts.length)
-    (cL : (ts.acct a0.txIdx).data.length = acc.dataLen.toNat)
-    (cw : a0.writable = acc.isWritable)
-    (hsmall : space.toNat ≤ 10240) (pre : AllocatePre ts a0 space.toNat) :
+    (cf : AllocFields mem inv acc ts a0)
+    (hsmall : space.toNat ≤ 10240) (hbud : inv.txDataAllocated.toNat + space.toNat ≤ 20971520)
+    (pre : AllocatePre ts space.toNat) :
     let r := defaultCpiHandler mem inv
     (r.1 = 0 ↔ ∃ ts', sysAllocate (sctx ts k [a0] d rel) ts 0 (ts.key a0.txIdx, none)
       space.toNat = .ok ts') ∧
@@ -102,22 +120,16 @@ theorem allocate_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (acc
   obtain ⟨liff, _, lacc⟩ := lean_allocate mem inv acc rest space hinfos hkey hlen hop hsp hi hl
     hdp d1 d2 d3
   have siff := sol_allocate_ok_iff ts k a0 d rel space.toNat hk hx
-  obtain ⟨p1, p2, p3⟩ := pre
   have hiff : r.1 = 0 ↔ ∃ ts', sysAllocate (sctx ts k [a0] d rel) ts 0 (ts.key a0.txIdx, none)
       space.toNat = .ok ts' := by
     rw [siff, liff]
-    unfold SolAllocateOk
-    rw [cw]
-    have e : acc.dataLen = 0 ↔ (ts.acct a0.txIdx).data = [] := by
-      rw [← List.length_eq_zero_iff, cL]
-      constructor
-      · intro h; rw [h]; rfl
-      · intro h; exact UInt64.toNat_inj.mp (by rw [h]; rfl)
-    rw [e]
+    unfold SolAllocateOk allocateAuth
+    simp only [Bool.and_eq_true, beq_iff_eq]
+    rw [cf.signer, cf.w, data_nil_iff cf.len, cf.owner]
     constructor
-    · intro ⟨w, z, _⟩
-      exact ⟨p1, z, p2, Nat.le_trans hsmall (by decide), p3, w⟩
-    · intro ⟨_, z, _, _, _, w⟩; exact ⟨w, z, hsmall⟩
+    · intro ⟨⟨⟨⟨g, w⟩, z⟩, o⟩, _, _⟩
+      exact ⟨g, z, o, Nat.le_trans hsmall (by decide), pre, w⟩
+    · intro ⟨g, z, o, _, _, w⟩; exact ⟨⟨⟨⟨g, w⟩, z⟩, o⟩, hsmall, hbud⟩
   refine ⟨hiff, fun ts' h => ?_⟩
   obtain ⟨e0, _⟩ := sol_allocate_effect ts ts' k a0 d rel space.toNat hk hx h
   obtain ⟨_, m1, mz, _⟩ := lacc (hiff.mpr ⟨ts', h⟩)
@@ -125,44 +137,47 @@ theorem allocate_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (acc
 
 /-! ## Assign -/
 
-/-- The checks Agave's `Assign` makes that lean-svm's callee does not: the account signs, is
-owned by the System program and has all-zero data; and the new owner is not the System
-program (Agave accepts a no-op `Assign` to the current owner without a writable flag). -/
-def AssignPre (ts : TxState) (a0 : InstrAcct) (w : Pubkey) : Prop :=
-  a0.signer = true ∧ (ts.acct a0.txIdx).owner = Ids.systemProgram ∧
-    isZeroed (ts.acct a0.txIdx).data = true ∧ w ≠ Ids.systemProgram
+/-- The account fields of the request agree with Solanalib's view of the account. -/
+structure AssignFields (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation)
+    (acc : LeanSVM.CpiAccountInfo) (ts : TxState) (a0 : InstrAcct) : Prop where
+  signer : a0.signer = cpiCalleeIsSigner mem inv 0 acc
+  w : a0.writable = cpiCalleeIsWritable mem inv 0 acc
+  owner : (ts.acct a0.txIdx).owner = Ids.systemProgram ↔ memIsZero32 mem acc.ownerPtr = true
+  zero : isZeroed (ts.acct a0.txIdx).data = memAllZero mem acc.dataPtr acc.dataLen.toNat
 
-/-- **Assign simulation.** Under `AssignPre`, the two accept exactly the same `Assign`
-requests, and both leave the owner equal to the 32 request bytes. -/
+/-- **Assign simulation.** When the account fields agree (`AssignFields`) and the request
+changes the owner on both sides (neither takes Agave's no-op path), the two accept exactly the
+same `Assign` requests, and both leave the owner equal to the 32 request bytes. -/
 theorem assign_sim (mem : UInt64 → UInt8) (inv : LeanSVM.CpiInvocation) (acc : LeanSVM.CpiAccountInfo)
     (rest : List LeanSVM.CpiAccountInfo)
     (hinfos : inv.infos = acc :: rest) (hkey : SysKey mem inv.progKeyPtr)
     (hlen : 36 ≤ inv.dataLen.toNat) (hop : memReadU32 mem inv.dataPtr = 1)
     (ho : acc.ownerPtr.toNat + 32 < 2 ^ 64) (hw : (inv.dataPtr + 4).toNat + 32 < 2 ^ 64)
     (dd : Apart acc.ownerPtr 32 (inv.dataPtr + 4) 32)
+    (hne : memEq32 mem acc.ownerPtr (inv.dataPtr + 4) = false)
     (ts : TxState) (k : Nat) (a0 : InstrAcct) (d : Bytes) (rel : Release) (w : Pubkey)
     (hk : ts.key k = Ids.systemProgram) (hx : a0.txIdx < ts.accts.length)
     (cO : ∀ i, i < 32 → mem (inv.dataPtr + 4 + UInt64.ofNat i) = w.bytes.getD i 0)
-    (cw : a0.writable = acc.isWritable) (pre : AssignPre ts a0 w) :
+    (cf : AssignFields mem inv acc ts a0) (hown : (ts.acct a0.txIdx).owner ≠ w) :
     let r := defaultCpiHandler mem inv
     (r.1 = 0 ↔ ∃ ts', sysAssign (sctx ts k [a0] d rel) ts 0 (ts.key a0.txIdx, none) w = .ok ts') ∧
     ∀ ts', sysAssign (sctx ts k [a0] d rel) ts 0 (ts.key a0.txIdx, none) w = .ok ts' →
       (ts'.acct a0.txIdx).owner = w ∧
       ∀ i, i < 32 → r.2 (acc.ownerPtr + UInt64.ofNat i) = (ts'.acct a0.txIdx).owner.bytes.getD i 0 := by
   intro r
-  obtain ⟨liff, _, lacc⟩ := lean_assign mem inv acc rest hinfos hkey hlen hop ho hw dd
+  obtain ⟨liff, _, lacc⟩ := lean_assign mem inv acc rest hinfos hkey hlen hop ho hw dd hne
   have siff := sol_assign_ok_iff ts k a0 d rel w hk hx
-  obtain ⟨p1, p2, p3, p4⟩ := pre
   have hiff : r.1 = 0 ↔
       ∃ ts', sysAssign (sctx ts k [a0] d rel) ts 0 (ts.key a0.txIdx, none) w = .ok ts' := by
     rw [siff, liff]
-    unfold SolAssignOk
-    rw [cw]
+    unfold SolAssignOk assignAuth
+    simp only [Bool.and_eq_true]
+    rw [cf.signer, cf.w, cf.owner, cf.zero]
     constructor
-    · intro hw'; exact Or.inr ⟨p1, p2, hw', p3⟩
-    · rintro (h | ⟨_, _, hw', _⟩)
-      · exact absurd (h.symm.trans p2) p4
-      · exact hw'
+    · intro ⟨⟨⟨g, wr⟩, o⟩, z⟩; exact Or.inr ⟨g, o, wr, z⟩
+    · rintro (h | ⟨g, o, wr, z⟩)
+      · exact absurd h hown
+      · exact ⟨⟨⟨g, wr⟩, o⟩, z⟩
   refine ⟨hiff, fun ts' h => ?_⟩
   obtain ⟨e0, _⟩ := sol_assign_effect ts ts' k a0 d rel w hk hx h
   obtain ⟨mo, _⟩ := lacc (hiff.mpr ⟨ts', h⟩)
