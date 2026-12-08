@@ -9,8 +9,9 @@ import HookVerif.CfWitnessSetWalletOwned
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook
 
-/-- The SetWallet creation input of `WitnessInit`, with the built-in callee. -/
-def cfnState : SvmState := { mem := segMem swSegs }
+/-- The SetWallet creation input of `WitnessInit`, with the built-in callee and the program as
+CPI caller (upstream checks PDA signer seeds against it). -/
+def cfnState : SvmState := { mem := segMem swSegs, callerProgramId := wProg }
 
 def cfnOk (s : SvmState) (r : SvmStep Unit) : Bool :=
   match r with
