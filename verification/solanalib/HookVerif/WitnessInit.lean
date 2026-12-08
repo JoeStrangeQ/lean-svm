@@ -24,9 +24,10 @@ def iMintData : List UInt8 :=
   u32b 1 ++ wAuth ++ u64b 0 ++ [6, 1] ++ List.replicate (165 - 46) 0 ++ [1] ++ u16b 14 ++ u16b 64 ++
     wAuth ++ wProg
 
-/-- The derived addresses with bump 255 (the witness's curve oracle says "off-curve" always). -/
+/-- The derived addresses at their canonical bumps under lean-svm's Ed25519 test: 251 for the
+validation account (bumps 255..252 give on-curve digests), 255 for the config account. -/
 def iValKey : List UInt8 :=
-  Sha256.hash (ascii "extra-account-metas" ++ wMint ++ [255] ++ wProg ++ pdaMarkerB)
+  Sha256.hash (ascii "extra-account-metas" ++ wMint ++ [251] ++ wProg ++ pdaMarkerB)
 def iCfgKey : List UInt8 := Sha256.hash (ascii "config" ++ wMint ++ [255] ++ wProg ++ pdaMarkerB)
 
 def i0 : Nat := 8
@@ -47,7 +48,7 @@ def iSegs : List (Nat × List UInt8) :=
    (WBASE + i5, wRec true true (wkey 30) zeros32 1000000000 []),
    (WBASE + i6, u64b 50 ++ u64b 0xebeb58a7310d222b ++ [0, 0] ++ u64b 1000 ++ wAuth ++ wProg)]
 
-def iState : SvmState := { mem := segMem iSegs, cpiHandler := okCpi }
+def iState : SvmState := { mem := segMem iSegs, cpiHandler := okCpi, callerProgramId := wProg }
 def iA0 : UInt64 := UInt64.ofNat (WBASE + i0)
 def iIx : UInt64 := UInt64.ofNat (WBASE + i6 + 8)
 def iProg : UInt64 := iIx + 50
@@ -77,7 +78,7 @@ theorem init_witness_hypotheses :
 
 def swWallet : List UInt8 := wkey 31
 def swEntryKey : List UInt8 :=
-  Sha256.hash (ascii "wallet" ++ wMint ++ swWallet ++ [255] ++ wProg ++ pdaMarkerB)
+  Sha256.hash (ascii "wallet" ++ wMint ++ swWallet ++ [252] ++ wProg ++ pdaMarkerB)
 
 def j0 : Nat := 8
 def j1 : Nat := j0 + recLen 96
@@ -95,7 +96,7 @@ def swSegs : List (Nat × List UInt8) :=
    (WBASE + j4, wRec true true (wkey 30) zeros32 1000000000 []),
    (WBASE + j5, u64b 41 ++ u64b 0xc6d5debe540a487f ++ swWallet ++ [1] ++ wProg)]
 
-def swState : SvmState := { mem := segMem swSegs, cpiHandler := okCpi }
+def swState : SvmState := { mem := segMem swSegs, cpiHandler := okCpi, callerProgramId := wProg }
 def swA0 : UInt64 := UInt64.ofNat (WBASE + j0)
 def swIx : UInt64 := UInt64.ofNat (WBASE + j5 + 8)
 def swProg : UInt64 := swIx + 41
