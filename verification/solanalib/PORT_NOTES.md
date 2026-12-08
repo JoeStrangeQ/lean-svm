@@ -115,4 +115,6 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 - Witnesses (`WitnessInit`): the derived keys now use the canonical bumps under the Ed25519
   test (validation 251, config 255, wallet 252, found by `#eval tryFindPda`), and the witness
   states set `callerProgramId := wProg` (upstream checks PDA signers against the caller).
+  The witness keys spell the seed strings as byte lists: `ascii` (via `String.toList`) took
+  over 5 minutes per use in the kernel; with byte lists the module builds in about 8 minutes.
 - Builds: everything up to `SysModelWitness`, `BrSysWords`, `SysModelHook`, `Cf*` through `CfCreatePda`. Next: the rest of the full build.
