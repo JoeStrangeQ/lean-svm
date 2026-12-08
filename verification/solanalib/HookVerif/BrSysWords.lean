@@ -180,8 +180,7 @@ theorem br_transfer_sim_req (s s1 : LeanSVM.SvmState) (ix f t sys lam : UInt64)
     (hi : a0.txIdx < ts.accts.length) (hj : a1.txIdx < ts.accts.length)
     (cS : (ts.acct a0.txIdx).lamports = (memReadU64 s1.mem src.lamportsPtr).toNat)
     (cD : (ts.acct a1.txIdx).lamports = (memReadU64 s1.mem dst.lamportsPtr).toNat)
-    (cw0 : a0.writable = src.isWritable) (cw1 : a1.writable = dst.isWritable)
-    (hn : 0 < lam.toNat) (pre : TransferPre ts a0) :
+    (cf : TransferFields s1.mem inv src dst ts a0 a1) (hn : 0 < lam.toNat) :
     let r := defaultCpiHandler s1.mem inv
     (r.1 = 0 ↔ ∃ ts', sysTransfer (sctx ts k [a0, a1] d rel) ts 0 1 lam.toNat = .ok ts') ∧
     ∀ ts', sysTransfer (sctx ts k [a0, a1] d rel) ts 0 1 lam.toNat = .ok ts' →
@@ -191,7 +190,7 @@ theorem br_transfer_sim_req (s s1 : LeanSVM.SvmState) (ix f t sys lam : UInt64)
       (∀ j, j ≠ a0.txIdx → j ≠ a1.txIdx → ts'.acct j = ts.acct j) := by
   obtain ⟨hlen, hop, hamt⟩ := br_transfer_words s s1 ix f t sys lam inv hreq hdp hdl
   exact transfer_sim s1.mem inv src dst rest lam hinfos hkey hlen hop hamt hs hd hdis ts k a0 a1 d
-    rel hk hne hi hj cS cD cw0 cw1 hn pre
+    rel hk hne hi hj cS cD cf hn
 
 /-- **Allocate simulation on the hook's request** (`systemAllocate_req`). -/
 theorem br_allocate_sim_req (s s1 : LeanSVM.SvmState) (ix pda sys space : UInt64)
@@ -208,9 +207,9 @@ theorem br_allocate_sim_req (s s1 : LeanSVM.SvmState) (ix pda sys space : UInt64
     (d3 : Apart (acc.lamportsPtr + 8) 8 acc.dataPtr 10240)
     (ts : TxState) (k : Nat) (a0 : InstrAcct) (d : Bytes) (rel : Release)
     (hk : ts.key k = Ids.systemProgram) (hx : a0.txIdx < ts.accts.length)
-    (cL : (ts.acct a0.txIdx).data.length = acc.dataLen.toNat)
-    (cw : a0.writable = acc.isWritable)
-    (hsmall : space.toNat ≤ 10240) (pre : AllocatePre ts a0 space.toNat) :
+    (cf : AllocFields s1.mem inv acc ts a0)
+    (hsmall : space.toNat ≤ 10240) (hbud : inv.txDataAllocated.toNat + space.toNat ≤ 20971520)
+    (pre : AllocatePre ts space.toNat) :
     let r := defaultCpiHandler s1.mem inv
     (r.1 = 0 ↔ ∃ ts', sysAllocate (sctx ts k [a0] d rel) ts 0 (ts.key a0.txIdx, none)
       space.toNat = .ok ts') ∧
@@ -220,7 +219,7 @@ theorem br_allocate_sim_req (s s1 : LeanSVM.SvmState) (ix pda sys space : UInt64
       (∀ q, acc.dataPtr.toNat ≤ q.toNat → q.toNat < acc.dataPtr.toNat + space.toNat → r.2 q = 0) := by
   obtain ⟨hlen, hop, hsp⟩ := br_allocate_words s s1 ix pda sys space inv hreq hdp hdl
   exact allocate_sim s1.mem inv acc rest space hinfos hkey hlen hop hsp hi hl hdp' d1 d2 d3 ts k a0
-    d rel hk hx cL cw hsmall pre
+    d rel hk hx cf hsmall hbud pre
 
 /-- **Assign simulation on the hook's request** (`systemAssign_req`): the new owner is
 `keyOf s owner`. -/
@@ -233,9 +232,10 @@ theorem br_assign_sim_req (s s1 : LeanSVM.SvmState) (ix pda owner sys : UInt64)
     (hinfos : inv.infos = acc :: rest) (hkey : SysKey s1.mem inv.progKeyPtr)
     (ho : acc.ownerPtr.toNat + 32 < 2 ^ 64) (hw : (inv.dataPtr + 4).toNat + 32 < 2 ^ 64)
     (dd : Apart acc.ownerPtr 32 (inv.dataPtr + 4) 32)
+    (hne : memEq32 s1.mem acc.ownerPtr (inv.dataPtr + 4) = false)
     (ts : TxState) (k : Nat) (a0 : InstrAcct) (d : Bytes) (rel : Release)
     (hk : ts.key k = Ids.systemProgram) (hx : a0.txIdx < ts.accts.length)
-    (cw : a0.writable = acc.isWritable) (pre : AssignPre ts a0 (keyOf s owner)) :
+    (cf : AssignFields s1.mem inv acc ts a0) (hown : (ts.acct a0.txIdx).owner ≠ keyOf s owner) :
     let r := defaultCpiHandler s1.mem inv
     (r.1 = 0 ↔ ∃ ts', sysAssign (sctx ts k [a0] d rel) ts 0 (ts.key a0.txIdx, none)
       (keyOf s owner) = .ok ts') ∧
@@ -243,7 +243,7 @@ theorem br_assign_sim_req (s s1 : LeanSVM.SvmState) (ix pda owner sys : UInt64)
       (ts'.acct a0.txIdx).owner = keyOf s owner ∧
       ∀ i, i < 32 → r.2 (acc.ownerPtr + UInt64.ofNat i) = (ts'.acct a0.txIdx).owner.bytes.getD i 0 := by
   obtain ⟨hlen, hop, cO⟩ := br_assign_words s s1 ix pda owner sys inv hreq hdp hdl
-  exact assign_sim s1.mem inv acc rest hinfos hkey hlen hop ho hw dd ts k a0 d rel (keyOf s owner)
-    hk hx cO cw pre
+  exact assign_sim s1.mem inv acc rest hinfos hkey hlen hop ho hw dd hne ts k a0 d rel
+    (keyOf s owner) hk hx cO cf hown
 
 end HookVerif.SysModel
