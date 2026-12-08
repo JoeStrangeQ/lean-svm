@@ -315,30 +315,24 @@ theorem WritesIn.tryFind {lo hi : Nat} (arr n prog out bump : UInt64)
   unfold tryFindProgramAddress sysTryFindProgramAddress at hm
   split at hm
   · cases hm; exact ⟨SameOutside.refl _ _ _, rfl⟩
-  · split at hm
-    · cases hm; exact ⟨SameOutside.refl _ _ _, rfl⟩
-    · next hh bmp hfb =>
-      cases hm
-      refine ⟨fun x hx => ?_, by
-        show ((s.writeBytes out hh).writeU8 bump bmp).stackSp = s.stackSp
-        simp only [SvmState.writeU8]; exact writeBytes_stackSp _ _ _⟩
-      rw [mem_writeU8_off _ _ _ _ (by omega)]
-      have hl : (s.findBump arr n prog 255) = some (hh, bmp) := hfb
-      -- the digest written is a SHA-256 output: 32 bytes
-      have hlen : hh.length = 32 := by
-        have key : ∀ k, ∀ hh' bmp', s.findBump arr n prog k = some (hh', bmp') →
-            hh'.length = 32 := by
-          intro k
-          induction k with
-          | zero => intro _ _ e; simp [SvmState.findBump] at e
-          | succ k ih =>
-            intro hh' bmp' e
-            simp only [SvmState.findBump] at e
-            split at e
-            · exact ih _ _ e
-            · cases e; exact Sha256.hash_length _
-        exact key _ _ _ hl
-      exact SvmState.writeBytes_mem_outside s out hh x (by omega) (by omega)
+  · generalize decodeSignerSeedGroup s.mem arr n.toNat = d at hm
+    cases d with
+    | none => cases hm; exact ⟨SameOutside.refl _ _ _, rfl⟩
+    | some seedBytes =>
+      simp only [tryFindPdaDecoded] at hm
+      generalize hfp : tryFindPda seedBytes (s.readBytes prog 32) = r at hm
+      cases r with
+      | none => cases hm; exact ⟨SameOutside.refl _ _ _, rfl⟩
+      | some p =>
+        obtain ⟨digest, bmp⟩ := p
+        simp only [applyPdaResult] at hm
+        cases hm
+        have hlen : digest.length = 32 := (tryFindPda_some_spec _ _ hfp).2.2.2.1
+        refine ⟨fun x hx => ?_, by
+          show ((s.writeU8 bump bmp).writeBytes out digest).stackSp = s.stackSp
+          rw [writeBytes_stackSp]; rfl⟩
+        rw [SvmState.writeBytes_mem_outside _ out digest x (by omega) (by omega)]
+        exact mem_writeU8_off _ _ _ _ (by omega)
 
 theorem WritesIn.findPda' {lo hi : Nat} (arr n prog out bump : UInt64)
     (h : lo ≤ out.toNat ∧ out.toNat + 32 ≤ hi) (hb : lo ≤ bump.toNat ∧ bump.toNat + 1 ≤ hi)
