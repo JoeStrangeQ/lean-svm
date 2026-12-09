@@ -37,4 +37,7 @@ import LeanSVM.Verify.TypedCpi
 import LeanSVM.Verify.TypedProgram
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
+import LeanSVM.Verify.TypedCpiExt
+import LeanSVM.Verify.TypedIx
+import LeanSVM.Verify.TypedMath
 import LeanSVM.Verify.Harness

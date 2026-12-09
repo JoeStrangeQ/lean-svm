@@ -319,7 +319,7 @@ theorem lift_checkTokenProg_of_agree {i : Fin k} (hnd : b.nonDup i = true)
     rw [hs.2.1, hs.2.2.1, hs.2.2.2.1, hs.2.2.2.2]
   exact ⟨hI.1.symm.trans hEq, rfl, MemStackOr.refl s' _⟩
 
-theorem lift_checkTokenProg {i : Fin k} (hnd : b.nonDup i = true) {s' : SvmState}
+theorem lift_checkTokenProg_ext {i : Fin k} (hnd : b.nonDup i = true) {s' : SvmState}
     (h : CPI.checkTokenProg (b.slotPtr i.val) b.sPre = .ok () s') :
     b.key i = splTokenProgId ∧ s' = b.sPre ∧ MemStackOr b.sPre s' (fun _ => False) :=
   b.lift_checkTokenProg_of_agree hnd (AccMemUnchanged.refl _ _ _) h
