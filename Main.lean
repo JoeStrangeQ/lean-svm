@@ -18,7 +18,7 @@ private def usage : String :=
   "  lean-svm certify <ModuleName> <EntrypointDecl>\n\n" ++
   "Options:\n" ++
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
-  "  --certify         Emit certified pre-peephole ELF (`validateProgramRefinement = true`, skips unverified peephole)\n" ++
+  "  --certify         Emit certified pre-peephole ELF with structural and .text verification\n" ++
   "  --dump-ir         Print raw and optimized SbfIR to stdout\n" ++
   "  --dump-asm        Print generated sBPF v3 assembly to stdout\n" ++
   "  -h, --help        Show this help message\n\n" ++

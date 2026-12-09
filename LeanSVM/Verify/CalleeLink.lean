@@ -1420,28 +1420,125 @@ theorem cpiMetasMatchInfos_keys_eq (mem : UInt64 → UInt8) (inv : CpiInvocation
     simp only [Bool.and_eq_true] at hPair
     exact hMiss (inv.infos[i]'hi) (List.getElem_mem hi) ((memEq32_iff_memReadPubkey mem _ _).mp hPair.1.1)
 
-/-- **Concrete Callee-Linked `VerifyCpiHandler` (`calleeLinkedCpiHandler`)**:
-    When a CPI invokes `calleeProgId`, FIRST verifies `cpiMetasResolveOk mem inv` (Agave
-    key-lookup resolution of every `AccountMeta` against `inv.infos` + compatible writable/signer
-    privileges against the resolved canonical `AccountInfo`), THEN marshals `(mem, inv)` via
-    `marshalCpiCalleeState` (encoding duplicate `AccountMeta`s as 8-byte aliases), executes the
-    real `calleeEntry : SolanaM UInt64`, and on `.ok 0 cs'` commits ONLY writable first-occurrence
-    accounts via `commitCpiCalleeWritable`; otherwise fails closed with `(1, mem)`.
-    For all other target programs, delegates to `fallback mem inv`. -/
+/-- Validate canonical slots before making any caller memory or return data visible. -/
+def cpiCalleeHasIllegalDebit (mem : UInt64 → UInt8) (inv : CpiInvocation)
+    (cs' : SvmState) : Bool :=
+  match resolveCpiInfos mem inv with
+  | none => false
+  | some infos =>
+    let specs := cpiCalleeAccSpecsOf mem inv infos
+    (infos.zip specs).zipIdx.any fun ((info, spec), idx) =>
+      !spec.isDup && !memEq32 mem info.ownerPtr inv.progKeyPtr &&
+        decide ((cs'.readU64 (accPtr ACC_MEM_LO specs idx + ABI.accLamportsOffset)).toNat <
+          (memReadU64 mem info.lamportsPtr).toNat)
+
+/-- CPI status, proposed caller memory, and optional return data produced by one evaluation. -/
+abbrev VerifyCpiFullHandler :=
+  (UInt64 → UInt8) → CpiInvocation →
+    (UInt64 × (UInt64 → UInt8)) × Option (List UInt8 × List UInt8)
+
+private def runCalleeLinkedCpi (calleeProgId : Pubkey) (calleeEntry : SolanaM UInt64)
+    (prepare : SvmState → SvmState) (fallback : VerifyCpiFullHandler) : VerifyCpiFullHandler :=
+  fun mem inv =>
+    if isProgInvBool calleeProgId mem inv then
+      let rejected := ((1, mem), none)
+      if !cpiMetasResolveOk mem inv then rejected
+      else
+        match marshalCpiCalleeState calleeProgId mem inv with
+        | none => rejected
+        | some cs =>
+          match calleeEntry (prepare cs) with
+          | .ok rc cs' =>
+            if rc == 0 && !cpiCalleeHasIllegalDebit mem inv cs' then
+              let ret := if cs'.returnData.isEmpty then none
+                else some (cs'.returnDataProgramId, cs'.returnData)
+              ((0, commitCpiCalleeWritable mem inv cs'), ret)
+            else rejected
+          | .err _ _ => rejected
+    else fallback mem inv
+
+/-- Supply the caller's transaction sysvars to an already-marshaled callee state. -/
+def mkCalleeState (caller cs : SvmState) : SvmState :=
+  { cs with
+    slot := caller.slot
+    epochStartTimestamp := caller.epochStartTimestamp
+    epoch := caller.epoch
+    leaderScheduleEpoch := caller.leaderScheduleEpoch
+    unixTimestamp := caller.unixTimestamp
+    rent := caller.rent }
+
+/-- Run a linked CPI with Clock and Rent supplied by the trusted caller state.
+    The callee has its own memory, program ID, and return-data buffer. -/
+def calleeLinkedCpiFullHandler (calleeProgId : Pubkey) (calleeEntry : SolanaM UInt64)
+    (caller : SvmState) (fallback : VerifyCpiFullHandler) : VerifyCpiFullHandler :=
+  runCalleeLinkedCpi calleeProgId calleeEntry (mkCalleeState caller) fallback
+
+/-- Install the linked callee for the caller's current transaction, capturing its Clock and Rent.
+    Both legacy syscall hooks project the same deterministic result. -/
+def withCalleeLinkedCpi (caller : SvmState) (calleeProgId : Pubkey)
+    (calleeEntry : SolanaM UInt64) : SvmState :=
+  let handler := calleeLinkedCpiFullHandler calleeProgId calleeEntry caller fun mem inv =>
+    (caller.cpiHandler mem inv, caller.cpiReturnDataHandler mem inv)
+  { caller with
+    cpiHandler := fun mem inv => (handler mem inv).1
+    cpiReturnDataHandler := fun mem inv => (handler mem inv).2 }
+
+/-- Legacy memory-only handler. Use `withCalleeLinkedCpi` when caller sysvars are available. -/
 def calleeLinkedCpiHandler (calleeProgId : Pubkey) (calleeEntry : SolanaM UInt64)
     (fallback : VerifyCpiHandler) : VerifyCpiHandler :=
   fun mem inv =>
-    if isProgInvBool calleeProgId mem inv then
-      if !cpiMetasResolveOk mem inv then (1, mem)
-      else
-        match marshalCpiCalleeState calleeProgId mem inv with
-        | none => (1, mem)
-        | some cs =>
-          match calleeEntry cs with
-          | .ok rc cs' => if rc == 0 then (0, commitCpiCalleeWritable mem inv cs') else (1, mem)
-          | .err _ _   => (1, mem)
-    else
-      fallback mem inv
+    (runCalleeLinkedCpi calleeProgId calleeEntry id
+      (fun m i => (fallback m i, none)) mem inv).1
+
+/-- A debit of a foreign-owned canonical account rejects the whole linked CPI,
+    including its proposed writes and return data. -/
+theorem calleeLinked_illegal_debit_reverts
+    (calleeProgId : Pubkey) (calleeEntry : SolanaM UInt64)
+    (caller : SvmState) (fallback : VerifyCpiFullHandler)
+    (mem : UInt64 → UInt8) (inv : CpiInvocation) (cs cs' : SvmState)
+    (hProg : isProgInv calleeProgId mem inv)
+    (hMarshal : marshalCpiCalleeState calleeProgId mem inv = some cs)
+    (hRun : calleeEntry (mkCalleeState caller cs) = .ok 0 cs')
+    {infos : List CpiAccountInfo} {info : CpiAccountInfo} {spec : SerializedAccSpec} {idx : Nat}
+    (hResolved : resolveCpiInfos mem inv = some infos)
+    (hSlot : ((info, spec), idx) ∈ (infos.zip (cpiCalleeAccSpecsOf mem inv infos)).zipIdx)
+    (hCanonical : spec.isDup = false)
+    (hForeign : memEq32 mem info.ownerPtr inv.progKeyPtr = false)
+    (hDebit : (cs'.readU64 (accPtr ACC_MEM_LO (cpiCalleeAccSpecsOf mem inv infos) idx +
+      ABI.accLamportsOffset)).toNat < (memReadU64 mem info.lamportsPtr).toNat) :
+    calleeLinkedCpiFullHandler calleeProgId calleeEntry caller fallback mem inv =
+      ((1, mem), none) := by
+  have hIllegal : cpiCalleeHasIllegalDebit mem inv cs' = true := by
+    unfold cpiCalleeHasIllegalDebit
+    rw [hResolved]
+    exact List.any_eq_true.mpr ⟨_, hSlot, by simp [hCanonical, hForeign, hDebit]⟩
+  simp [calleeLinkedCpiFullHandler, runCalleeLinkedCpi,
+    (isProgInvBool_eq_true_iff calleeProgId mem inv).mpr hProg, hMarshal, hRun, hIllegal]
+
+/-- A linked-handler rejection propagates through the syscall with the whole caller state intact. -/
+theorem calleeLinked_syscall_rejection_preserves_caller
+    (caller : SvmState) (calleeProgId : Pubkey) (calleeEntry : SolanaM UInt64)
+    (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
+    (hReject :
+      let inv := decodeCpiInvocation caller.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        caller.callerProgramId caller.txDataAllocated
+      (calleeLinkedCpiFullHandler calleeProgId calleeEntry caller
+        (fun mem i => (caller.cpiHandler mem i, caller.cpiReturnDataHandler mem i))
+        caller.mem inv).1.1 = 1) :
+    let s := withCalleeLinkedCpi caller calleeProgId calleeEntry
+    sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 1 s := by
+  let s := withCalleeLinkedCpi caller calleeProgId calleeEntry
+  have hRc : (s.cpiHandler s.mem (decodeCpiInvocation s.mem
+      ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated)).1 = 1 := hReject
+  change sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 1 s
+  unfold sysInvokeSignedC
+  split
+  · rfl
+  dsimp only
+  split
+  · rfl
+  rw [hRc]
+  rfl
 
 /-- Adapt a standard `SvmProgram` (`Ptr → SolanaM Unit`) into a `SolanaM UInt64` callee entrypoint
     reading its serialized input buffer at `ACC_MEM_LO`. -/
@@ -1465,29 +1562,13 @@ def calleeLinkedProgramCpiHandler (calleeProgId : Pubkey) (calleeProg : SvmProgr
     (fallback : VerifyCpiHandler) : VerifyCpiHandler :=
   calleeLinkedCpiHandler calleeProgId (calleeEntryOfProgram calleeProg) fallback
 
-/-- Concrete callee-linked return-data handler matching `calleeLinkedCpiHandler`:
-    when a CPI invokes `calleeProgId` and `calleeEntry` succeeds with `.ok 0 cs'`, returns
-    `some (cs'.returnDataProgramId, cs'.returnData)` (if non-empty) or `none` (if empty);
-    otherwise delegates to `fallbackRet mem inv`. -/
+/-- Legacy return-data projection, with the same acceptance checks as the memory handler. -/
 def calleeLinkedCpiReturnDataHandler (calleeProgId : Pubkey) (calleeEntry : SolanaM UInt64)
     (fallbackRet : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)) :
     (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8) :=
   fun mem inv =>
-    if isProgInvBool calleeProgId mem inv then
-      if !cpiMetasResolveOk mem inv then none
-      else
-        match marshalCpiCalleeState calleeProgId mem inv with
-        | none => none
-        | some cs =>
-          match calleeEntry cs with
-          | .ok rc cs' =>
-            if rc == 0 then
-              if cs'.returnData.isEmpty then none
-              else some (cs'.returnDataProgramId, cs'.returnData)
-            else none
-          | .err _ _ => none
-    else
-      fallbackRet mem inv
+    (runCalleeLinkedCpi calleeProgId calleeEntry id
+      (fun m i => ((0, m), fallbackRet m i)) mem inv).2
 
 /-- **THEOREM 1 (`calleeLinkedCpiHandler_fallback`)**:
     When `inv` does NOT target `calleeProgId`, `calleeLinkedCpiHandler` delegates identically to `fallback`. -/
@@ -1496,7 +1577,7 @@ theorem calleeLinkedCpiHandler_fallback
     (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (hNot : ¬ isProgInv calleeProgId mem inv) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv = fallback mem inv := by
-  unfold calleeLinkedCpiHandler
+  unfold calleeLinkedCpiHandler runCalleeLinkedCpi
   rw [(isProgInvBool_eq_false_iff calleeProgId mem inv).mpr hNot]
   rfl
 
@@ -1514,7 +1595,7 @@ theorem calleeLinkedCpiHandler_callee_ok
       marshalCpiCalleeState calleeProgId mem inv = some cs ∧
       calleeEntry cs = .ok 0 cs' ∧
       proposedMem = commitCpiCalleeWritable mem inv cs' := by
-  unfold calleeLinkedCpiHandler at hOk
+  unfold calleeLinkedCpiHandler runCalleeLinkedCpi at hOk
   rw [(isProgInvBool_eq_true_iff calleeProgId mem inv).mpr hProg] at hOk
   simp only [↓reduceIte] at hOk
   cases hResOk : cpiMetasResolveOk mem inv with
@@ -1525,14 +1606,14 @@ theorem calleeLinkedCpiHandler_callee_ok
     | none => rw [hM] at hOk; cases hOk
     | some cs =>
       rw [hM] at hOk
-      dsimp only at hOk
+      simp only [id_eq] at hOk
       cases hRun : calleeEntry cs with
       | err c st => rw [hRun] at hOk; cases hOk
       | ok rc cs' =>
         rw [hRun] at hOk
-        by_cases hrc : (rc == 0) = true
+        by_cases hrc : (rc == 0 && !cpiCalleeHasIllegalDebit mem inv cs') = true
         · simp only [hrc, ↓reduceIte, Prod.mk.injEq] at hOk
-          have hrc0 : rc = 0 := beq_iff_eq.mp hrc
+          have hrc0 : rc = 0 := beq_iff_eq.mp ((Bool.and_eq_true _ _).mp hrc).1
           subst hrc0
           exact ⟨cs, cs', rfl, hRun, hOk.2.symm⟩
         · simp only [hrc, Bool.false_eq_true, ↓reduceIte] at hOk; cases hOk
@@ -1552,7 +1633,7 @@ theorem calleeLinkedCpiHandler_callee_ok_resolved
         (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (cpiMetaKey mem) ∧
       (cpiCalleeAccSpecs mem inv).map (·.key) =
         (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (cpiMetaKey mem) := by
-  unfold calleeLinkedCpiHandler at hOk
+  unfold calleeLinkedCpiHandler runCalleeLinkedCpi at hOk
   rw [(isProgInvBool_eq_true_iff calleeProgId mem inv).mpr hProg] at hOk
   simp only [↓reduceIte] at hOk
   cases hResOk : cpiMetasResolveOk mem inv with
@@ -1602,12 +1683,13 @@ theorem calleeLinkedCpiHandler_callee_succeeds
     (hProg : isProgInv calleeProgId mem inv)
     (hResOk : cpiMetasResolveOk mem inv = true)
     (hM : marshalCpiCalleeState calleeProgId mem inv = some cs)
-    (hRun : calleeEntry cs = .ok 0 cs') :
+    (hRun : calleeEntry cs = .ok 0 cs')
+    (hDebit : cpiCalleeHasIllegalDebit mem inv cs' = false) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv =
       (0, commitCpiCalleeWritable mem inv cs') := by
-  unfold calleeLinkedCpiHandler
+  unfold calleeLinkedCpiHandler runCalleeLinkedCpi
   rw [(isProgInvBool_eq_true_iff calleeProgId mem inv).mpr hProg]
-  simp [hResOk, hM, hRun]
+  simp [hResOk, hM, hRun, hDebit]
 
 /-- Backwards-compatible positional liveness corollary for unique-key callers. -/
 theorem calleeLinkedCpiHandler_callee_succeeds_of_positional
@@ -1617,11 +1699,12 @@ theorem calleeLinkedCpiHandler_callee_succeeds_of_positional
     (hMatch : cpiMetasMatchInfos mem inv = true)
     (hNd : (inv.infos.map (cpiInfoKey mem)).Nodup)
     (hM : marshalCpiCalleeState calleeProgId mem inv = some cs)
-    (hRun : calleeEntry cs = .ok 0 cs') :
+    (hRun : calleeEntry cs = .ok 0 cs')
+    (hDebit : cpiCalleeHasIllegalDebit mem inv cs' = false) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv =
       (0, commitCpiCalleeWritable mem inv cs') :=
   calleeLinkedCpiHandler_callee_succeeds calleeProgId calleeEntry fallback mem inv cs cs' hProg
-    (cpiMetasResolveOk_of_cpiMetasMatchInfos_of_nodup mem inv hMatch hNd) hM hRun
+    (cpiMetasResolveOk_of_cpiMetasMatchInfos_of_nodup mem inv hMatch hNd) hM hRun hDebit
 
 /-- **Fail-Closed Rejection Theorem**: whenever `cpiMetasResolveOk mem inv = false`,
     `calleeLinkedCpiHandler` rejects with `(1, mem)` without invoking `calleeEntry`. -/
@@ -1631,7 +1714,7 @@ theorem calleeLinkedCpiHandler_rejects_of_resolve_fail
     (hProg : isProgInv calleeProgId mem inv)
     (hFail : cpiMetasResolveOk mem inv = false) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv = (1, mem) := by
-  unfold calleeLinkedCpiHandler
+  unfold calleeLinkedCpiHandler runCalleeLinkedCpi
   rw [(isProgInvBool_eq_true_iff calleeProgId mem inv).mpr hProg]
   simp [hFail]
 
@@ -1911,26 +1994,28 @@ theorem calleeLinkedCpiHandler_eq_of_subset_unique
   have hMar := marshalCpiCalleeStateWith_eq_of_subset_unique calleeProgId mem inv₁ inv₂
     defaultCpiHandler hMetasPtr hMetasLen hDataLen hDataPtr hSeedsPtr hSeedsLen hCaller hTxAlloc
     hNd1 hNd2 hSub hRes1
-  unfold calleeLinkedCpiHandler
+  unfold calleeLinkedCpiHandler runCalleeLinkedCpi
   rw [(isProgInvBool_eq_true_iff calleeProgId mem inv₁).mpr hProg,
       (isProgInvBool_eq_true_iff calleeProgId mem inv₂).mpr hProg2,
       hOk1, hOk2]
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  change (match marshalCpiCalleeStateWith calleeProgId mem inv₂ defaultCpiHandler with | none => _ | some _ => _) =
-         (match marshalCpiCalleeStateWith calleeProgId mem inv₁ defaultCpiHandler with | none => _ | some _ => _)
+  unfold marshalCpiCalleeState
   rw [hMar]
   cases marshalCpiCalleeStateWith calleeProgId mem inv₁ defaultCpiHandler with
   | none => rfl
   | some cs =>
-    dsimp only
+    simp only [id_eq]
     cases calleeEntry cs with
     | err _ _ => rfl
     | ok rc cs' =>
-      by_cases hrc : (rc == 0) = true
-      · simp only [hrc, ↓reduceIte]
-        rw [commitCpiCalleeWritable_eq_of_subset_unique mem inv₁ inv₂ cs'
-          hProgKey hMetasPtr hMetasLen hSeedsPtr hSeedsLen hCaller hNd1 hNd2 hSub hRes1]
-      · simp [hrc]
+      have hRes2 := resolveCpiInfos_eq_of_subset_unique mem inv₁ inv₂ resolved
+        hMetasPtr hMetasLen hNd1 hNd2 hSub hRes1
+      have hSpecs := cpiCalleeAccSpecsAux_congr mem inv₁ inv₂ hMetasPtr hMetasLen
+        hSeedsPtr hSeedsLen hCaller [] resolved
+      simp only [cpiCalleeHasIllegalDebit, hRes1, hRes2, cpiCalleeAccSpecsOf, hSpecs, hProgKey]
+      rw [commitCpiCalleeWritable_eq_of_subset_unique mem inv₁ inv₂ cs'
+        hProgKey hMetasPtr hMetasLen hSeedsPtr hSeedsLen hCaller hNd1 hNd2 hSub hRes1]
+      rfl
 
 /-- **Permutation Invariance (`calleeLinkedCpiHandler_eq_of_perm_unique`)**:
     Reordering unique-key `inv.infos` yields IDENTICAL `calleeLinkedCpiHandler` results

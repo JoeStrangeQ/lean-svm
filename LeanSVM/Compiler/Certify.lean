@@ -21,7 +21,8 @@
        `validateProgramRefinement = true` + `validateSbpfProgram` + `EquivAsymmetricSvm.checkProgramBytesLoaded`.
   - **Remaining TCB**: Lean `MetaM` LCNF Mono `Expr` extraction (`Lower.lean`, whose algebraic
     lowering rules are verified in `LowerProofs.lean`), and ELF64 binary serializer
-    (`SBPF.emitElf` — verified externally via `Svm.Elf.load` + `Svm.verify`).
+    (`SBPF.emitElf` — checked here by reading back the loadable segments and text section.
+    The external `Svm.Elf.load` and `Svm.verify` proofs remain in `equiv-asymmetric-svm`).
 -/
 import Lean
 import LeanSVM.Compiler.Driver
@@ -51,6 +52,63 @@ structure CertifiedCompileResult extends CompileResult where
   optStepsCount    : Nat  := 0
   refinementValid  : Bool := true
 
+private def elfReadLE (bytes : ByteArray) (offset count : Nat) : Nat :=
+  (List.range count).foldl
+    (fun value i => value + (bytes[offset + i]?.getD 0).toNat * 256 ^ i) 0
+
+/-- Read back the strict sBPF v3 ELF profile produced by the certified compiler.
+    Check the executable segment and named text section against the assembled instructions,
+    and check the read-only load segment against the certified program's constants. -/
+def verifyCertifiedElfBytes (elf text rodata : ByteArray) : Except String Unit := do
+  let read := elfReadLE elf
+  let hasRodata := rodata.size != 0
+  let phCount := if hasRodata then 2 else 1
+  let shCount := if hasRodata then 4 else 3
+  let entry := 0x100000000
+  let sectionTable := read 40 8
+  let phEnd := 64 + 56 * phCount
+  if elf.size < phEnd || read 0 8 != 0x00010102464c457f ||
+      read 8 8 != 0 || read 16 2 != 3 || read 18 2 != 247 || read 20 4 != 1 ||
+      read 24 8 != entry || read 32 8 != 64 || read 48 4 != 3 ||
+      read 52 2 != 64 || read 54 2 != 56 || read 56 2 != phCount ||
+      read 58 2 != 64 || read 60 2 != shCount || read 62 2 != shCount - 1 ||
+      sectionTable < phEnd || sectionTable % 8 != 0 || sectionTable + 64 * shCount != elf.size then
+    throw "invalid sBPF v3 ELF header or header table bounds"
+
+  let checkSegment := fun offset flags fileOffset address size =>
+    read offset 4 == 1 && read (offset + 4) 4 == flags &&
+    read (offset + 8) 8 == fileOffset && read (offset + 16) 8 == address &&
+    read (offset + 24) 8 == address && read (offset + 32) 8 == size &&
+    read (offset + 40) 8 == size && read (offset + 48) 8 == 8
+  let roSize := if hasRodata then (rodata.size + 15) / 8 * 8 else 0
+  let textOffset := phEnd + roSize
+  let textEnd := textOffset + text.size
+  if text.size == 0 || text.size % 8 != 0 || textEnd > sectionTable ||
+      !checkSegment (phEnd - 56) 1 textOffset entry text.size ||
+      (elf.extract textOffset textEnd).data != text.data then
+    throw "executable segment does not match certified sBPF text"
+  if hasRodata then
+    let roPrefix := elf.extract phEnd (phEnd + 8)
+    let suffix := elf.extract (phEnd + 8 + rodata.size) textOffset
+    if !checkSegment 64 4 phEnd 0 roSize ||
+        (elf.extract (phEnd + 8) (phEnd + 8 + rodata.size)).data != rodata.data ||
+        !(roPrefix.data.all (· == 0)) || !(suffix.data.all (· == 0)) then
+      throw "read-only segment does not match certified rodata"
+
+  let strings := sectionTable + 64 * (shCount - 1)
+  let stringsOffset := read (strings + 24) 8
+  let stringsSize := read (strings + 32) 8
+  let textSection := strings - 64
+  let textName := read textSection 4
+  if read (strings + 4) 4 != 3 || stringsOffset < textEnd ||
+      stringsOffset + stringsSize > sectionTable || textName + 6 > stringsSize ||
+      (elf.extract (stringsOffset + textName) (stringsOffset + textName + 6)).data !=
+        (".text".toUTF8.push 0).data ||
+      read (textSection + 4) 4 != 1 || read (textSection + 8) 8 != 6 ||
+      read (textSection + 16) 8 != entry || read (textSection + 24) 8 != textOffset ||
+      read (textSection + 32) 8 != text.size || read (textSection + 48) 8 != 8 then
+    throw "ELF text section does not match the executable segment"
+
 /-- Diagnostic helper: find first failing optimization step in a trace for clear error reporting. -/
 private def firstFailingStepDiag (funcName : String) (trace : List (OptStep × OptStepCert)) : String :=
   let rec go (idx : Nat) : List (OptStep × OptStepCert) → String
@@ -65,7 +123,7 @@ private def firstFailingStepDiag (funcName : String) (trace : List (OptStep × O
     1. `OptimizeProofs.certifyLoweredProg = true` (post-lowering IR/ABI well-formedness)
     2. `OptimizeProofs.validateOptProgram = true` (whole-program SSA optimizer soundness)
     3. `ProgramRefinement.validateProgramRefinement = true` (RegAlloc + CodeGen soundness)
-    before emitting ELF64 `.so`. -/
+    4. ELF header, loadable segment, and text-section roundtrip before returning the artifact. -/
 def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : CompileOptions := {}) :
     Except String CertifiedCompileResult := do
   -- Stage 1: LCNF Mono → SbfIR
@@ -126,6 +184,8 @@ def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : Co
   let helperCount := optProg.helpers.size
   let asmDump := if opts.dumpAsm then SBPF.formatProgram allInsns else ""
   let (elfBytes, assembled) ← SBPF.emitElf allInsns optProg.rodata
+  (verifyCertifiedElfBytes elfBytes assembled.bytes optProg.rodata).mapError
+    fun err => s!"[lean-svm] ELF verification failed for {entryName}: {err}"
 
   return {
     entryName        := entryName.toString
@@ -157,6 +217,7 @@ def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : Co
 
 def CertifiedCompileResult.formatCertStats (r : CertifiedCompileResult) : String :=
   r.toCompileResult.formatStats ++
+  "\n  ELF verify   : PASSED (sBPF v3 headers, load segments, and .text roundtrip)" ++
   s!"\n  lower cert   : CERTIFIED (certifyLoweredProg = {r.lowerValid})" ++
   s!"\n  opt cert     : CERTIFIED (validateOptProgram = {r.optValid}, {r.optStepsCount} verified pass steps)" ++
   s!"\n  refinement   : CERTIFIED (validateProgramRefinement = {r.refinementValid}, shipped ELF = certified pre-peephole ELF = {r.elfBytes.size} B, 0 unverified peephole rewrites)"
@@ -291,10 +352,15 @@ theorem compileEntrypointCertified_certifies_all
                     rw [hValS] at h; dsimp only at h
                     cases hElf : emitElf _ (OptimizeProofs.optimizeProgramWithCert prog).1.rodata with
                     | error _ => rw [hElf] at h; cases h
-                    | ok _ =>
+                    | ok elfPair =>
                       rw [hElf] at h; dsimp only at h
-                      cases h
-                      exact ⟨hLC, hOC, hRef,
-                        OptimizeProofs.validateOptProgram_solana_sound prog _ _ hOC⟩
+                      cases hCheck : verifyCertifiedElfBytes elfPair.1 elfPair.2.bytes
+                          (OptimizeProofs.optimizeProgramWithCert prog).1.rodata with
+                      | error _ => simp [hCheck, Except.mapError] at h
+                      | ok _ =>
+                        rw [hCheck] at h
+                        cases h
+                        exact ⟨hLC, hOC, hRef,
+                          OptimizeProofs.validateOptProgram_solana_sound prog _ _ hOC⟩
 
 end LeanSVM.Compiler.Proofs

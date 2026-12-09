@@ -452,7 +452,16 @@ def cpiCalleeAccSpec (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (info : CpiAccountInfo) : SerializedAccSpec :=
   { isDup := false, dupIdx := ABI.nonDupMarker,
     isSigner := if cpiMetaAllowsSign mem inv info then 1 else 0,
-    isWritable := if cpiMetaAllowsWrite mem inv info then 1 else 0, isExecutable := 0,
+    isWritable := if cpiMetaAllowsWrite mem inv info then 1 else 0,
+    -- The executable flag belongs to the caller's serialized account header.
+    isExecutable :=
+      let slot := info.keyPtr - ABI.accKeyOffset
+      if slot ≥ ACC_MEM_LO + 8 && mem slot == ABI.nonDupMarker &&
+          info.ownerPtr == slot + ABI.accOwnerOffset &&
+          info.lamportsPtr == slot + ABI.accLamportsOffset &&
+          info.dataPtr == AccountView.dataPtr slot then
+        if mem (slot + ABI.accIsExecutableOffset) == 0 then 0 else 1
+      else 0,
     key := memReadPubkey mem info.keyPtr, owner := memReadPubkey mem info.ownerPtr,
     lamports := memReadU64 mem info.lamportsPtr, dataLen := info.dataLen }
 

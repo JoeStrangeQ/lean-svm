@@ -27,67 +27,100 @@ open Lean Meta
 private def containsFVar (fv : FVarId) (e : Expr) : Bool :=
   (e.find? (fun sub => match sub with | .fvar id => id == fv | _ => false)).isSome
 
-/-- Check whether `fv` appears in at least one equality/relation/state-binding predicate
-    together with at least one OTHER free variable or constant state/function application
-    (rejecting trivial tautologies like `∃ x, x = x` or `∃ x, x ≤ bound` where `x = 0` suffices). -/
-private partial def hasBindingConstraint (fv : FVarId) (e : Expr) : Bool :=
+/-- Unfold one transparent predicate at a time. The path-local set prevents recursion
+    through the same definition, and the fuel also bounds chains of distinct definitions. -/
+private def unfoldProp? (e : Expr) (fuel : Nat) (seen : Std.HashSet Name) :
+    MetaM (Option (Expr × Std.HashSet Name)) := do
+  let .const name _ := e.getAppFn | return none
+  if fuel == 0 || seen.contains name then return none
+  let some (.defnInfo _) := (← getEnv).find? name | return none
+  if !(← isProp e) then return none
+  let some body ← withOptions (smartUnfolding.set · false)
+      (withTransparency .default (unfoldDefinition? e)) | return none
+  return some (body, seen.insert name)
+
+private def relates (fv : FVarId) (lhs rhs : Expr) : Bool :=
+  lhs != rhs && (containsFVar fv lhs || containsFVar fv rhs)
+
+/-- A positive relation must constrain the witness on every disjunctive path. -/
+private partial def hasBindingConstraint (fv : FVarId) (e : Expr)
+    (fuel : Nat) (seen : Std.HashSet Name) : MetaM Bool := do
   match e with
   | .app (.app (.const ``And _) p) q =>
-    hasBindingConstraint fv p || hasBindingConstraint fv q
+    if ← hasBindingConstraint fv p fuel seen then return true
+    hasBindingConstraint fv q fuel seen
   | .app (.app (.const ``Or _) p) q =>
-    hasBindingConstraint fv p && hasBindingConstraint fv q
+    if !(← hasBindingConstraint fv p fuel seen) then return false
+    hasBindingConstraint fv q fuel seen
   | .app (.app (.app (.const ``Eq _) _) lhs) rhs =>
-    -- An equality tying `fv` to a term not identical to `fv` itself
-    (containsFVar fv lhs && !containsFVar fv rhs) ||
-    (containsFVar fv rhs && !containsFVar fv lhs) ||
-    (containsFVar fv lhs && containsFVar fv rhs && lhs != rhs)
+    return relates fv lhs rhs
+  | .app (.app (.app (.app (.app (.const ``Membership.mem _) _) _) _) collection) member =>
+    return relates fv collection member
+  | .app (.app (.const ``Iff _) lhs) rhs =>
+    -- A proposition witness can itself be defined by an equivalence.
+    return lhs != rhs && (lhs == .fvar fv || rhs == .fvar fv)
   | .app (.app (.app (.app (.const ``LE.le _) _) _) lhs) rhs
   | .app (.app (.app (.app (.const ``LT.lt _) _) _) lhs) rhs
   | .app (.app (.app (.app (.const ``GE.ge _) _) _) lhs) rhs
   | .app (.app (.app (.app (.const ``GT.gt _) _) _) lhs) rhs =>
-    -- Reject bare one-sided bounds like `x ≤ bound` or `bound ≤ x` where `x` is unapplied;
-    -- accept inequalities involving a non-trivial function of `x` (e.g. `0 < f x`).
-    let isBare (t : Expr) : Bool := match t with | .fvar id => id == fv | _ => false
-    (containsFVar fv lhs && !isBare lhs && !containsFVar fv rhs) ||
-    (containsFVar fv rhs && !isBare rhs && !containsFVar fv lhs) ||
-    (containsFVar fv lhs && containsFVar fv rhs && lhs != rhs)
-  | .forallE _ _ body _ => hasBindingConstraint fv body
-  | .letE _ _ val body _ => hasBindingConstraint fv (body.instantiate1 val)
-  | .app (.app (.const ``Exists _) _) (.lam _ _ body _) => hasBindingConstraint fv body
-  | .mdata _ body => hasBindingConstraint fv body
+    return relates fv lhs rhs &&
+      (if containsFVar fv lhs then !lhs.isFVar || containsFVar fv rhs else !rhs.isFVar)
+  | .app (.const ``Not _) _ | .app (.app (.app (.const ``Ne _) _) _) _ => return false
+  | .forallE n dom body bi =>
+    -- A bounded universal can constrain a collection by imposing a property on its members.
+    if dom.isAppOfArity ``Membership.mem 5 then
+      let args := dom.getAppArgs
+      if containsFVar fv args[3]! && (body.find? (· == args[4]!)).isSome then
+        return true
+    withLocalDecl n bi dom fun x => hasBindingConstraint fv (body.instantiate1 x) fuel seen
+  | .app (.app (.const ``Exists _) dom) p =>
+    withLocalDeclD `witness dom fun x =>
+      hasBindingConstraint fv (p.beta #[x]) fuel seen
+  | .letE _ _ val body _ => hasBindingConstraint fv (body.instantiate1 val) fuel seen
+  | .mdata _ body => hasBindingConstraint fv body fuel seen
   | _ =>
-    -- Any non-trivial predicate application mentioning `fv` and at least one other argument
-    let fn := e.getAppFn
-    let args := e.getAppArgs
-    if fn.isConst && args.size ≥ 2 then
-      args.any (containsFVar fv) && args.any (fun a => !containsFVar fv a)
-    else
-      false
+    if let some (body, seen) ← unfoldProp? e fuel seen then
+      return ← hasBindingConstraint fv body (fuel - 1) seen
+    if !e.getAppArgs.any (containsFVar fv) then return false
+    match e.getAppFn with
+    | .fvar _ => isProp e
+    | .const name _ =>
+      let some (.inductInfo _) := (← getEnv).find? name | return false
+      isProp e
+    | _ => return false
 
-/-- Walk a proposition `e` under binders and collect warnings for any suspicious `Exists`. -/
-private partial def scanExpr (thmName : Name) (e : Expr) : MetaM (Array String) := do
+/-- Walk a proposition under binders and collect warnings for suspicious existentials. -/
+private partial def scanExpr (thmName : Name) (e : Expr) (fuel : Nat := 8)
+    (seen : Std.HashSet Name := {}) : MetaM (Array String) := do
   match e with
-  | .mdata _ body => scanExpr thmName body
-  | .letE _ _ val body _ => scanExpr thmName (body.instantiate1 val)
+  | .mdata _ body => scanExpr thmName body fuel seen
+  | .letE _ _ val body _ => scanExpr thmName (body.instantiate1 val) fuel seen
   | .forallE n dom body bi =>
     withLocalDecl n bi dom fun fvar =>
-      scanExpr thmName (body.instantiate1 fvar)
-  | .app (.app (.const ``And _) p) q =>
-    return (← scanExpr thmName p) ++ (← scanExpr thmName q)
-  | .app (.app (.const ``Or _) p) q =>
-    return (← scanExpr thmName p) ++ (← scanExpr thmName q)
-  | .app (.app (.const ``Exists _) _) (.lam n dom body bi) =>
+      scanExpr thmName (body.instantiate1 fvar) fuel seen
+  | .app (.app (.const ``And _) p) q
+  | .app (.app (.const ``Or _) p) q
+  | .app (.app (.const ``Iff _) p) q =>
+    return (← scanExpr thmName p fuel seen) ++ (← scanExpr thmName q fuel seen)
+  | .app (.const ``Not _) p => scanExpr thmName p fuel seen
+  | .app (.app (.const ``Exists _) dom) pred =>
+    let (n, bi) := match pred with
+      | .lam n _ _ bi => (n, bi)
+      | _ => (`witness, BinderInfo.default)
     withLocalDecl n bi dom fun fvar => do
-      let instBody := body.instantiate1 fvar
+      let instBody := pred.beta #[fvar]
       let fv := fvar.fvarId!
       let mut warns : Array String := #[]
       if !containsFVar fv instBody then
         warns := warns.push s!"{thmName}: UNUSED existential binder `{n}`"
-      else if !hasBindingConstraint fv instBody then
+      else if !(← hasBindingConstraint fv instBody 8 {}) then
         warns := warns.push s!"{thmName}: UNCONSTRAINED existential binder `{n}` (no binding relation)"
-      let sub ← scanExpr thmName instBody
-      return warns ++ sub
-  | _ => return #[]
+      return warns ++ (← scanExpr thmName instBody fuel seen)
+  | _ =>
+    if let some (body, seen) ← unfoldProp? e fuel seen then
+      scanExpr thmName body (fuel - 1) seen
+    else
+      return #[]
 
 /-- Audit every `thmInfo` constant (public AND private) whose user name starts with `nsPrefix`
     for vacuous/unused existentials AND non-standard axioms (outside `[propext, Classical.choice, Quot.sound]`).
@@ -310,9 +343,12 @@ private partial def scanWitnessExpr (env : Environment) (thmName : Name)
   | .app (.app (.const ``Or _) p) q =>
     return (← scanWitnessExpr env thmName structFields exemptMap structNames p) ++
            (← scanWitnessExpr env thmName structFields exemptMap structNames q)
-  | .app (.app (.const ``Exists _) _) (.lam n dom body bi) =>
+  | .app (.app (.const ``Exists _) dom) pred =>
+    let (n, bi) := match pred with
+      | .lam n _ _ bi => (n, bi)
+      | _ => (`witness, BinderInfo.default)
     withLocalDecl n bi dom fun fvar => do
-      let instBody := body.instantiate1 fvar
+      let instBody := pred.beta #[fvar]
       let mut issues : Array String := #[]
       if let some sName := matchWitnessDomain structNames dom then
         let fields := structFields.getD sName #[]
