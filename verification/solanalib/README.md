@@ -10,7 +10,13 @@ Everything here is a Lean proof checked by the kernel. The only axioms used are 
 The hook itself is unchanged. `build/transfer_hook.so` has 16,640 bytes and sha256
 `0c56ee6c00beb0849b3529adaa693f2821bf60a0971d37ca0dea2a70dd67383a`.
 
-Names are in the `HookVerif` namespace; files are in `HookVerif/`. "At entry" means read from
+The proofs are in two libraries. `../core` (`HookCore`, 59 modules, 820 declarations) needs
+only lean-svm. This one (`HookVerif`, 49 modules, 733 more declarations) adds the proofs whose
+statements use Solanalib, and imports `HookCore`. Files named below are in
+`../core/HookCore/` or `HookVerif/`; a file name in both holds the lean-svm half in `HookCore`
+and the Solanalib half here. `../core/README.md` lists the headline theorems on its side.
+
+Names are in the `HookVerif` namespace in both libraries. "At entry" means read from
 the memory the program starts with. "Memory level" means lean-svm's byte memory during one
 instruction. "Account level" means Solanalib's accounts. "Bank level" means Solanalib's
 transaction processing (`ProcTx`).
@@ -195,6 +201,17 @@ Controls `control_noAddressCheck_breaks`, `control_configAnywhere_not_step`.
 | `br_transfer_sim_req`, `br_allocate_sim_req`, `br_assign_sim_req` | `BrSysWords.lean` | each simulation applied to the hook's request, with those word hypotheses discharged |
 | `topup_keeps_pda`, `allocate_gives_assign` | `SysModelHook.lean` | inside `createPdaAccount`, each step keeps what the next step's simulation reads |
 
+Data-growth counter (`txDataAllocated`, the 20 MiB per-transaction budget of
+`sol_invoke_signed_c`):
+
+| Theorem | File | Statement |
+| --- | --- | --- |
+| `cf_invoke_ok` | `CfDefaultCpi.lean` | a successful call adds its growth `g` to the counter and the sum stays within 20 MiB |
+| `cpiTotalDataIncrease_zero`, `cpiTotalDataIncrease_alloc` | `CfDefaultCpi.lean` | a call that grows no length adds 0; the hook's Allocate adds exactly `space` |
+| `lean_allocate_growth`, `default_noGrowth_commit` | `CfTxBudget.lean` | for the hook's Allocate the budget check reduces to `counter + space ≤ 20 MiB`; with no growth it always passes |
+| `cf_transfer_ok`, `cf_assign_ok` | `CfTransfer.lean`, `CfAssign.lean` | the counter is unchanged |
+| `cf_alloc_ok`, `cf_createPda_ok` | `CfAlloc.lean`, `CfCreatePda.lean` | the counter rises by exactly `space`, and the old counter + `space` was within 20 MiB |
+
 Witnesses `transfer_witness`, `allocate_witness`, `assign_witness` (`SysModelWitness.lean`).
 Control `control_assign_needs_zero`. Agreement on rejection: `rej_*` (see Findings).
 
@@ -255,7 +272,34 @@ Control `control_assign_needs_zero`. Agreement on rejection: `rej_*` (see Findin
 | `SetWallet` memory-level fail-after-write | Not separately witnessed; same helper as `Initialize`. |
 | Solanalib's CPI privilege check | Not applied to the hook's CPIs. |
 | Token-2022 side | Execution of the token CPI and Token-2022's account order for admin instructions are not modelled. |
-| Compiled bytes | Evidence only: `../sbpf/README.md`. |
+| Data growth by direct resize | `UpdateExtraAccountMetaList` resizes the list account itself (`resizeAccount`, 51 ↔ 121 bytes, at most +70). lean-svm has no counter for direct resizes; Agave adds them to the same per-transaction budget. There is nothing in the model to state it against. |
+| Compiled bytes | See "What this shows and does not show". |
+
+## What this shows and does not show
+
+Shows, for the Lean source `Examples.TransferHook.entrypoint` run with lean-svm's semantics:
+the checks each handler makes on success, the exact memory each handler may change, that the
+CPI requests are Solanalib's instruction bytes, and (with `RunLinkC`) Solanalib's account-level
+effects and the derived-address invariant.
+
+Does not show:
+
+- Anything about the compiled `.so` by proof. `lean-svm build --certify` checks the compiler's
+  steps after lowering for this program (see `../sbpf/README.md`), but no theorem links the
+  source run proven here to the bytes. The link would need: a proof that lowering
+  (`Lower.lean`) preserves the meaning of the source, the syscall and spill hypotheses of
+  upstream's refinement theorems for this program (CPI, SHA-256, PDA, rent and memset are not
+  covered upstream), and memory safety of every load and store, which upstream takes as a
+  hypothesis. Upstream did this for `Examples.CertifiedCounter` (115 instructions, no
+  syscalls); the hook has 2,114 instructions, 34 helpers, 66 spills and CPIs, so it is not
+  attempted here.
+- That memory accesses stay inside mapped regions. lean-svm's memory is total (Findings 3).
+  The frame theorems bound the writes of successful runs only.
+- That the built-in System callee is Agave's System program, beyond the simulations above.
+- Token-2022's side of the transfer.
+
+The compiled bytes are covered by evidence only: the three-way run and the 2,000-input corpus
+in `../sbpf`, and the LiteSVM suites in `scripts/build-and-test.sh`.
 
 ## How to reproduce
 
@@ -266,12 +310,13 @@ Control `control_assign_needs_zero`. Agreement on rejection: `rej_*` (see Findin
 
 ```sh
 ./setup-solanalib.sh                         # clone at the pinned commit + apply the patch
-lake build                                   # all proofs
-rm -rf .lake/build && lake build HookVerifAudit   # fails unless only the 3 standard axioms are used
+lake build                                   # all proofs (builds ../core first)
+lake build HookVerifAudit                    # fails unless only the 3 standard axioms are used
 ```
 
-A clean `lake build HookVerifAudit` checks 1,542 `HookVerif` declarations (about 16
-minutes on one machine).
+`lake build HookVerifAudit` checks all 1,553 `HookVerif` declarations of both libraries.
+`cd ../core && lake build HookCoreAudit` checks the 820 of `HookCore` alone, without
+Solanalib.
 
 ## Notes
 

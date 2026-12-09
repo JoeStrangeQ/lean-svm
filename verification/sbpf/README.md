@@ -12,7 +12,11 @@ cd verification/sbpf
 lake build                                          # HookSbpf theorems + hook-sbpf-check
 .lake/build/bin/hook-sbpf-check ../../build/transfer_hook.so
 RUSTUP_TOOLCHAIN=1.97.1 ./run-raw-vm.sh             # three-way run, needs ../solanalib built
+HOOK_SO=build/transfer_hook.cert.so ./run-raw-vm.sh # same, on the --certify binary
 ```
+
+`HOOK_SO` (a path from the repo root) selects the binary for `run-raw-vm.sh`, `run-corpus.sh`
+and the LiteSVM suites (`svm-runner`).
 
 `run-raw-vm.sh` builds `hook-sbpf-diff` (Lean) and `raw-vm` (Rust, solana-sbpf 0.23,
 `--offline`, private target dir), then runs both on every input.
@@ -75,7 +79,7 @@ asks for, not what the System program does.
 `./run-corpus.sh [N] [SEED] [M]` makes N mutated copies of the ten inputs (1 to 4 bytes set to
 0, 1 or a random value), runs each in the Lean source and in solana-sbpf 0.23, and the first M
 also in Solanalib's model + v3 layer. Run with N = 2000, seed 20261201, M = 100 (reproduced
-on 2026-12-08 with `RUSTUP_TOOLCHAIN=1.97.1 ./run-corpus.sh 2000 20261201 100`; the script
+on 2026-12-09, for both binaries, with `RUSTUP_TOOLCHAIN=1.97.1 ./run-corpus.sh 2000 20261201 100`; the script
 exits 1 because of the 3 differences below):
 
 - Lean: 1384 succeed, 616 fail (all five instructions, both list shapes).
@@ -87,12 +91,60 @@ exits 1 because of the 3 differences below):
   program; still, it is a limit of the lean-svm memory model.
 - Solanalib model + v3 layer vs Lean on the first 100: all 100 agree (none of the 3 above is among them).
 
+## Certified binary
+
+`lake exe lean-svm build Examples.TransferHook Examples.TransferHook.entrypoint -o
+build/transfer_hook.cert.so --certify` builds the hook through upstream's
+`compileEntrypointCertified`.
+
+| | Default | `--certify` |
+| --- | --- | --- |
+| Size | 16,640 B | 17,248 B |
+| sha256 | `0c56ee6c…67383a` | `e6122322…bd23707` |
+| LiteSVM suites, Lean vs Rust (6,113 tx) | pass | pass |
+| `run-raw-vm.sh` | 10/10 same | 10/10 same |
+| `run-corpus.sh 2000 20261201 100` | 1384 ok / 616 fail; 3 differ (above) | same, same 3 |
+| CU: Initialize / SetWallet | 15,637 / 5,682 | 15,673 / 5,703 |
+| CU: Execute shape 0 / 1 | 822 / 1,105 | 863 / 1,162 |
+| CU: Token-2022 transfer, 2 cases | 13,583 / 22,264 | 13,624 / 22,322 |
+
+Full hashes: default `0c56ee6c00beb0849b3529adaa693f2821bf60a0971d37ca0dea2a70dd67383a`,
+certified `e6122322eb3b79aa9f2215586150d63b197a2119f3f2090968ea6996ebd23707`. The certified
+binary has 2,114 instructions, 34 helpers and 66 spill slots; its raw-VM runs take 3 to 7%
+more instructions (no peephole pass).
+
+What `--certify` checks, for this program, on every build:
+
+- `certifyLoweredProg`: the lowered IR keeps upstream's structure and ABI rules.
+- `validateOptProgram`: each optimizer step (405 here) keeps the meaning of the IR.
+- `validateProgramRefinement`: register allocation and code generation keep it.
+- It skips the peephole pass, so the shipped bytes are the checked ones.
+
+Each checker has a soundness theorem upstream. The checks themselves run in the compiled
+`lean-svm` program, not in the kernel.
+
+What stays trusted:
+
+- Lowering (`Lower.lean`) from the `SolanaM` source to the IR. Nothing links the source
+  proofs in `../core` and `../solanalib` to the IR.
+- The native run of the checkers, and the ELF writer (`emitElf`); the ELF is not loaded and
+  verified in the kernel for the hook.
+- The hypotheses of upstream's refinement theorems: syscall handlers refine their IR meaning
+  (not proven upstream for CPI, SHA-256, PDA, rent, memset), spills are safe, and every load
+  and store translates (memory safety is assumed, not derived).
+- The theorems relate runs that halt in the IR; they do not prove the program halts.
+
 ## What this does not show
 
-- It is not a proof for all inputs. A proof would need a simulation theorem: for every input,
-  running the 2010-slot program under the v3 layer equals running `entrypoint` under lean-svm
-  (with matching memory, including faults), i.e. a verified compiler or per-function
-  translation validation. Neither is attempted.
+- It is not a proof for all inputs. A full proof would link the Lean source to the bytes:
+  lowering, the syscall and memory hypotheses above, and a source-level proof that every
+  access is in a mapped region. Upstream did this end to end for `Examples.CertifiedCounter`
+  (115 instructions, no syscalls, no spills). For the hook (2,114 instructions, 34 helpers,
+  66 spills, CPIs) it is not attempted.
+- Fault-freedom (no access outside mapped regions) is not proven. Upstream takes memory safety
+  as a hypothesis; proving it here needs, for all five handlers, that every load and store
+  stays in the input region or stack, also on failing paths. The frame theorems cover writes
+  of successful runs only.
 - Real CPIs are not part of the run (see above). LiteSVM covers them end to end in
   `scripts/build-and-test.sh`, on its own scenarios, not on these bytes.
 - The v3 layer reuses Solanalib's ALU, load and store semantics (`.v1` mode). They agree with

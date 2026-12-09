@@ -341,7 +341,8 @@ window of a callee-writable account (`cpiWriteWindowOf`): its lamports (any chan
 callee owns the account, otherwise only a credit), and, when the callee owns it, its owner,
 length words and data. The theorems below say each accepted System request writes only inside
 those windows, so the writeback mask keeps the callee's memory unchanged. (The separate
-per-transaction data-growth check of `sol_invoke_signed_c` is not covered here.) -/
+per-transaction data-growth check of `sol_invoke_signed_c` is in `CfDefaultCpi.lean` and
+`CfTxBudget.lean`.) -/
 
 theorem sysOwned (mem : UInt64 → UInt8) (p k : UInt64) (hz : memIsZero32 mem p = true)
     (hk : SysKey mem k) : memEq32 mem p k = true := by

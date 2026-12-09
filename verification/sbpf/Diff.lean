@@ -1,7 +1,7 @@
 import HookSbpf.V3
-import HookVerif.WitnessChecks
+import HookCore.WitnessChecks
 import HookVerif.WitnessSol
-import HookVerif.WitnessInit
+import HookCore.WitnessInit
 
 /-!
 `hook-sbpf-diff <path.so>`: run the compiled hook (`build/transfer_hook.so`) in Solanalib's sBPF

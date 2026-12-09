@@ -117,6 +117,38 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 - No other proof needed a change: the key-resolution change in upstream touches
   `LeanSVM.Verify` (callee-link lemmas), not the `Runtime` definitions these proofs unfold.
 
+## Split into `HookCore` (lean-svm only) and `HookVerif` (Solanalib)
+
+- 48 files moved unchanged (imports renamed) to `../core/HookCore`. 10 files were split by
+  declaration: `Cpi`, `CpiSymBase`, `CpiSymSystem`, `CpiSymHandlers`, `Pda`, `Rent`,
+  `ChecksPda`, `ChecksPdaInit`, `ChecksPdaWallet`, `Shift`. The Solanalib halves stay here
+  under the same file names. Theorem names and the `HookVerif` namespace are unchanged.
+- `memBytes`, `xKey`, `xSpecs` (Cpi), `signersOf` (CpiSymBase), `seedList` (Pda): type
+  `Bytes` written as `List UInt8` (Solanalib's `Bytes` is that type). Same statements.
+- New `leVal` and `readU64_leVal` (ReadBack): a copy of Solanalib's `leNat` and its lemma, so
+  `ReadBack` does not need Solanalib. `readU64_of_bytes` and `readBytes8_eq_of_readU64` are
+  stated with `leVal` instead of `leNat` (same definition, different name).
+- `ExecFrame` no longer imports `BridgeExec` (unused); `ExecFrameSol` imports it directly.
+- The `cpi_read` tactic macro moved to the Solanalib half of `CpiSymSystem` (it names
+  `metaList` and `keyOf`, which are Solanalib-side).
+
+## Data-growth counter (`txDataAllocated`)
+
+New conjuncts at the end of these statements (stronger; callers only changed `obtain`
+patterns):
+
+- `cf_transfer_ok`, `cf_assign_ok`: `T.txDataAllocated = S.txDataAllocated`.
+- `cf_alloc_ok`, `cf_allocAssign_ok`, `cf_createPda_ok`:
+  `T.txDataAllocated = S.txDataAllocated + space ∧ S.txDataAllocated.toNat + space.toNat ≤ 20971520`.
+- Shape lemmas `cf_transfer_shape`, `cf_alloc_shape`, `cf_assign_shape`: the buffer-writing
+  prefix keeps `txDataAllocated`.
+
+New theorems: `cpiTotalDataIncrease_zero`, `cpiTotalDataIncrease_alloc` (CfDefaultCpi),
+`lean_allocate_growth`, `default_noGrowth_commit` (CfTxBudget).
+
+Not covered: direct resizes (`resizeAccount` in `UpdateExtraAccountMetaList`, at most +70
+bytes). lean-svm does not count them; Agave adds them to the same budget.
+
 ## Dropped or false theorems
 
 - `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of
@@ -130,15 +162,14 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
 
 ## Status
 
-- Witnesses (`WitnessInit`): the derived keys now use the canonical bumps under the Ed25519
-  test (validation 251, config 255, wallet 252, found by `#eval tryFindPda`), and the witness
-  states set `callerProgramId := wProg` (upstream checks PDA signers against the caller).
-  The witness keys spell the seed strings as byte lists: `ascii` (via `String.toList`) took
-  over 5 minutes per use in the kernel; with byte lists the module builds in about 8 minutes.
-- Builds: `lake build HookVerif HookVerifAudit` passes in full (441 jobs; axiom audit: 1542
-  declarations, only `propext`, `Classical.choice`, `Quot.sound`).
-- The READMEs pin the rebuilt 16,640-byte hook binary.
-- `verification/sbpf`: `Diff.lean` and `raw-vm` model upstream's PDA search (real curve test) and
-  CPI privilege check. `run-raw-vm.sh`: 10/10 same in all three. `run-corpus.sh 2000 20261201
-  100`: Lean 1384 ok / 616 fail; solana-sbpf differs on 3 (the known out-of-region aborts);
-  model 100/100 same. The model side's `sol_sha256` does not model upstream's argument abort.
+- Branch `hook-rebase-dec09`, rebased on upstream main `b972df5`.
+- `cd verification/core && lake build HookCore HookCoreAudit`: passes; audit 820 declarations,
+  only `propext`, `Classical.choice`, `Quot.sound`. Needs lean-svm only.
+- `cd verification/solanalib && lake build HookVerif HookVerifAudit`: passes; audit 1,553
+  declarations (both libraries), same three axioms.
+- Witnesses (`WitnessInit`) use the canonical bumps (validation 251, config 255, wallet 252)
+  and spell seeds as byte lists (`ascii` was too slow in the kernel).
+- Hook binaries: default `build/transfer_hook.so` 16,640 B (unchanged); `--certify` build
+  17,248 B. Both pass the LiteSVM suites, `run-raw-vm.sh` (10/10) and `run-corpus.sh 2000
+  20261201 100` (Lean 1384 ok / 616 fail; solana-sbpf differs on the same 3 out-of-region
+  inputs; model 100/100 same). See `../sbpf/README.md`.
