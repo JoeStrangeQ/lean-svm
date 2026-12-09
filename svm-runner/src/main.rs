@@ -1,3 +1,5 @@
+mod transfer_hook;
+
 use {
     litesvm::LiteSVM,
     sha2::{Digest, Sha256},
@@ -2102,10 +2104,11 @@ fn main() {
     test_lending();
     test_dutch_auction();
     test_bonding_curve();
+    transfer_hook::run();
     test_security_regressions();
     test_compiler_optimizations();
     test_spl_token_v1_parity();
     bench_vs_rust();
-    println!("  ALL 8 FORMALLY VERIFIED LEAN 4 PROGRAMS + HEAD-TO-HEAD RUST BENCHMARKS PASSED!");
+    println!("  ALL 10 FORMALLY VERIFIED LEAN 4 PROGRAMS + HEAD-TO-HEAD RUST BENCHMARKS PASSED!");
     println!("==================================================================================");
 }

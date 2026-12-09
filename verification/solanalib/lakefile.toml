@@ -1,0 +1,28 @@
+name = "hook-solanalib"
+version = "0.1.0"
+defaultTargets = ["HookVerif"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "lean-svm"
+path = "../.."
+
+[[require]]
+name = "hook-core"
+path = "../core"
+
+[[require]]
+name = "solanalib"
+path = "../../../solanalib"
+
+[[lean_lib]]
+name = "HookVerif"
+moreLeanArgs = ["-M", "10000"]
+
+# `lake build HookVerifAudit` fails unless every HookVerif declaration uses only
+# propext / Classical.choice / Quot.sound.
+[[lean_lib]]
+name = "HookVerifAudit"
+roots = ["HookVerif.Audit"]

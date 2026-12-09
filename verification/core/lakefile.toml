@@ -1,0 +1,21 @@
+name = "hook-core"
+version = "0.1.0"
+defaultTargets = ["HookCore"]
+
+[leanOptions]
+autoImplicit = false
+
+# Only lean-svm (this repository). No other dependency.
+[[require]]
+name = "lean-svm"
+path = "../.."
+
+[[lean_lib]]
+name = "HookCore"
+moreLeanArgs = ["-M", "10000"]
+
+# `lake build HookCoreAudit` fails unless every HookCore declaration uses only
+# propext / Classical.choice / Quot.sound.
+[[lean_lib]]
+name = "HookCoreAudit"
+roots = ["HookCore.Audit"]
