@@ -99,7 +99,7 @@ theorem cf_assign_ok (sys pda : AccountView) (owner sig : UInt64) (S T : SvmStat
     f12, f13⟩ := cf_assign_shape sys pda owner sig S hsp hsp2 Rp Ro
   have hb := sp_sub S.stackSp 152 hsp
   rw [eq] at h
-  obtain ⟨h0, ta, rd, rp, hT⟩ := cf_invoke_ok h
+  obtain ⟨h0, _, rd, rp, hT⟩ := cf_invoke_ok h
   generalize hB : S.stackSp - 152 = b at *
   simp only [STACK_LO, STACK_HI, OffStackRange] at hsp hsp2 Rp Rs Ro
   simp only [UInt64.reduceToNat] at hb

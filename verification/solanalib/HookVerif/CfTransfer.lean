@@ -76,7 +76,7 @@ theorem cf_transfer_ok (sys f t : AccountView) (lam : UInt64) (S T : SvmState)
     cf_transfer_shape sys f t lam S hsp hsp2 Rf Rt
   have hb := sp_sub S.stackSp 200 hsp
   rw [eq] at h
-  obtain ⟨h0, ta, rd, rp, hT⟩ := cf_invoke_ok h
+  obtain ⟨h0, _, rd, rp, hT⟩ := cf_invoke_ok h
   generalize hB : S.stackSp - 200 = b at *
   simp only [STACK_LO, STACK_HI, OffStackRange] at hsp hsp2 Rf Rt Rs
   simp only [UInt64.reduceToNat] at hb

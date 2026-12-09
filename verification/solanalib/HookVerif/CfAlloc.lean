@@ -57,7 +57,7 @@ theorem cf_alloc_ok (sys pda : AccountView) (space sig : UInt64) (S T : SvmState
     cf_alloc_shape sys pda space sig S hsp hsp2 Rp
   have hb := sp_sub S.stackSp 128 hsp
   rw [eq] at h
-  obtain ⟨h0, ta, rd, rp, hT⟩ := cf_invoke_ok h
+  obtain ⟨h0, _, rd, rp, hT⟩ := cf_invoke_ok h
   generalize hB : S.stackSp - 128 = b at *
   simp only [STACK_LO, STACK_HI, OffStackRange] at hsp hsp2 Rp Rs
   simp only [UInt64.reduceToNat] at hb

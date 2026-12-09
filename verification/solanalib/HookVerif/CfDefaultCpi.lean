@@ -15,19 +15,24 @@ the write windows of the callee-writable accounts, the old bytes elsewhere. -/
 abbrev cfCommit (old pm : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 → UInt8 :=
   SysModel.writeback old pm inv
 
-/-- A successful `sol_invoke_signed_c` followed by `require (rc == 0)`: the callee returned 0
-and memory is the committed proposal (upstream also updates the transaction's data-growth
-counter and the return data). -/
+/-- A successful `sol_invoke_signed_c` followed by `require (rc == 0)`: the callee returned 0,
+the transaction's data-growth counter plus the call's growth (`cpiTotalDataIncrease`) stays
+within the 20 MiB budget without wrapping, and the state after the call is the old state with
+the committed proposal, the counter raised by that growth, the call appended to the CPI trace and
+new return data. -/
 theorem cf_invoke_ok {ix infos n sig sl : UInt64} {s T : SvmState}
     (h : (sysInvokeSignedC ix infos n sig sl >>= fun rc => SolanaM.require (rc == 0) rc) s =
       .ok () T) :
     let inv := decodeCpiInvocation s.mem ix infos n sig sl s.callerProgramId s.txDataAllocated
+    let g := cpiTotalDataIncrease s.mem (s.cpiHandler s.mem inv).2 inv inv.infos
     (s.cpiHandler s.mem inv).1 = 0 ∧
-      ∃ ta rd rp, T = { s with
+      s.txDataAllocated.toNat + g.toNat ≤ MAX_TX_DATA_ALLOC.toNat ∧
+      ∃ rd rp, T = { s with
         mem := cfCommit s.mem (s.cpiHandler s.mem inv).2 inv
-        txDataAllocated := ta
+        txDataAllocated := s.txDataAllocated + g
         returnData := rd
-        returnDataProgramId := rp } := by
+        returnDataProgramId := rp
+        cpiTrace := s.cpiTrace ++ [inv] } := by
   dsimp only
   obtain ⟨rc, s1, h1, h2⟩ := bind_ok h
   obtain ⟨hr, rfl⟩ := require_ok h2
@@ -49,9 +54,15 @@ theorem cf_invoke_ok {ix infos n sig sl : UInt64} {s T : SvmState}
     simp only [bne_self_eq_false, Bool.false_eq_true, ite_false] at h1
     split at h1
     · simp at h1
-    · simp only [SvmStep.ok.injEq, true_and] at h1
+    · rename_i hg
+      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hg
+      obtain ⟨hw, hm⟩ := hg
+      rw [SysModel.add_wraps_iff] at hw
+      have hm' := hm
+      rw [gt_iff_lt, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)] at hm'
+      simp only [SvmStep.ok.injEq, true_and] at h1
       subst h1
-      exact ⟨rfl, _, _, _, rfl⟩
+      exact ⟨rfl, by dsimp only; omega, _, _, rfl⟩
   · simp only [bne_iff_ne, ne_eq, hrc, not_false_eq_true, ite_true, SvmStep.ok.injEq] at h1
     exact h1.1.elim
 

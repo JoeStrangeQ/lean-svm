@@ -107,6 +107,16 @@ Proofs moved from the old in-repo syscall models (commit `dae0618`) to upstream 
   no-address-check copies, so `control_initNoPda_ok` / `control_swNoPda_ok` would be false.
   `initBad_facts` / `swBad_facts` use the canonical bumps (251, 252).
 
+## Rebase onto upstream main b972df5 (ghost CPI trace, key-resolved CPI accounts)
+
+- `cf_invoke_ok` (CfDefaultCpi): the existential state after the call gained the new
+  `cpiTrace := s.cpiTrace ++ [inv]` field; it now also states the counter exactly
+  (`txDataAllocated := s.txDataAllocated + cpiTotalDataIncrease …`) and the 20 MiB bound
+  without wrap, instead of leaving `txDataAllocated` existential. Stronger; the three callers
+  only changed their `obtain` patterns.
+- No other proof needed a change: the key-resolution change in upstream touches
+  `LeanSVM.Verify` (callee-link lemmas), not the `Runtime` definitions these proofs unfold.
+
 ## Dropped or false theorems
 
 - `NoFail.sha256` (StackFrame): false now; `sysSha256` aborts on bad arguments instead of
