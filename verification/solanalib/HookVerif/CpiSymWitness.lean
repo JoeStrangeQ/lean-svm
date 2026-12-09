@@ -8,7 +8,7 @@
 -/
 import HookVerif.CpiSymHandlers
 import HookVerif.CpiSymToken
-import HookVerif.WitnessInit
+import HookCore.WitnessInit
 
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook

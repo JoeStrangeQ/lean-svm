@@ -15,8 +15,8 @@
   `serialize` is its model of `serialize_parameters_for_abiv1`, justified by its source review,
   see Solanalib `TRUST.md`), and that the program's stack lies in `[0x200000000, 0x200001000)`.
 -/
-import HookVerif.Execute
-import HookVerif.ByteArith
+import HookCore.Execute
+import HookCore.ByteArith
 import Solanalib.Runtime
 
 namespace HookVerif

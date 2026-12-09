@@ -12,9 +12,9 @@
 -/
 import HookVerif.EntryEffectParts
 import HookVerif.ReadBackAcct
-import HookVerif.ExecEntryChecks
+import HookCore.ExecEntryChecks
 import HookVerif.ExecFrameSol
-import HookVerif.SetConfigFrame
+import HookCore.SetConfigFrame
 import HookVerif.ChecksSol
 
 namespace HookVerif

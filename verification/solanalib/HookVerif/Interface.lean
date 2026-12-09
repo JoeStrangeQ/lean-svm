@@ -14,7 +14,7 @@
   * `resolved_privileges` : after the interface's privilege reduction the extras are never
     signers.
 -/
-import HookVerif.Witness
+import HookCore.Witness
 import HookVerif.Pda
 import Solanalib.Specs.Core.TokenRequestHooks
 import Solanalib.Specs.Core.Address

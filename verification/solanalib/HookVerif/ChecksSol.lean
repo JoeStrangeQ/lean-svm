@@ -3,7 +3,7 @@
   Item 2 against Solanalib: the signer / writable / ownership facts of `HookVerif.Checks`
   restated for the serialized input of a Solanalib instruction frame.
 -/
-import HookVerif.Checks
+import HookCore.Checks
 import HookVerif.BridgeExec
 
 namespace HookVerif

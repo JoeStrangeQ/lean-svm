@@ -5,8 +5,9 @@
   removed accept an account at a wrong address, so the theorems' statements are false for them.
   Private layout offsets are written as literals in the copies.
 -/
-import HookVerif.WitnessInit
-import HookVerif.WitnessPda
+import HookCore.WitnessInit
+import HookCore.WitnessPda
+import HookVerif.ChecksPda
 
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook

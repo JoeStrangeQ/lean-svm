@@ -5,8 +5,8 @@
 -/
 import HookVerif.CpiSymSystem
 import HookVerif.SysModelSim
-import HookVerif.ReadBack
-import HookVerif.ByteArith
+import HookCore.ReadBack
+import HookCore.ByteArith
 
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI

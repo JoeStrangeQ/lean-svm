@@ -4,7 +4,7 @@
   instruction frame (mainnet profile), serialized by Solanalib's own `serialize`, loaded at
   `0x400000000`; the hook's ENTRYPOINT accepts it (kernel evaluation).
 -/
-import HookVerif.Witness
+import HookCore.Witness
 import HookVerif.BridgeExec
 
 namespace HookVerif

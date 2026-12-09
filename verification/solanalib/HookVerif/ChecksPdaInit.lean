@@ -1,14 +1,13 @@
 /-
   HookVerif.ChecksPdaInit
-  Item 2, address part, for `InitializeExtraAccountMetaList`.
+  The parts of `HookCore.ChecksPdaInit` stated over Solanalib.
 -/
+import HookCore.ChecksPdaInit
 import HookVerif.ChecksPda
 
 namespace HookVerif
 open LeanSVM LeanSVM.CPI LeanSVM.PdaCPI LeanSVM.TransferHook Examples.TransferHook
 open Solanalib.Runtime (findProgramAddressBytes)
-
-theorem agree_sp (s : SvmState) (v : UInt64) : Agree s { s with stackSp := v } := fun _ _ => rfl
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 1000000 in

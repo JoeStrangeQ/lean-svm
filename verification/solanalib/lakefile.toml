@@ -10,6 +10,10 @@ name = "lean-svm"
 path = "../.."
 
 [[require]]
+name = "hook-core"
+path = "../core"
+
+[[require]]
 name = "solanalib"
 path = "../../../solanalib"
 

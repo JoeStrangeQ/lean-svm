@@ -1,14 +1,9 @@
 /-
   HookVerif.Cpi
-  Item 6 (partly): the `TransferChecked` CPI that `tokenTransferCheckedWithExtras` issues,
-  compared with Solanalib's `spl-token-2022-interface` constructor value
-  (`Token.Instruction.transferChecked`, `transferCheckedInstruction`), by kernel evaluation on a
-  concrete call. The comparison is done INSIDE the CPI: the state's `cpiHandler` is an oracle
-  that decodes the request lean-svm hands to `sol_invoke_signed_c` (program id, account metas
-  with their signer / writable bytes, instruction data) into a Solanalib `CpiInstruction` and
-  succeeds only if it equals the expected value.
+  The parts of `HookCore.Cpi` stated over Solanalib.
 -/
-import HookVerif.Witness
+import HookCore.Cpi
+import HookCore.Witness
 import Solanalib.Specs.Core.TokenInstructionConstructors
 import Solanalib.Specs.Core.Token
 
@@ -21,11 +16,6 @@ open Solanalib.Specs.Core.Token.Instruction (transferCheckedInstruction transfer
 
 /-- lean-svm's Token-2022 program id words are Solanalib's `token2022ProgramId`. -/
 theorem t22_id_agrees : Pubkey.ofBytes wT22 = token2022ProgramId := by decide +kernel
-
-/-- Read `n` bytes of a raw memory. -/
-def memBytes (m : UInt64 → UInt8) (a : UInt64) : Nat → Bytes
-  | 0 => []
-  | k + 1 => m a :: memBytes m (a + 1) k
 
 /-- The CPI request lean-svm passes to `sol_invoke_signed_c`, as Solanalib's `CpiInstruction`:
 the 32-byte program id, each 16-byte `SolAccountMeta` (`pubkey*`, `is_writable`, `is_signer`)
@@ -43,21 +33,6 @@ def oracle (expected : CpiInstruction) (m : UInt64 → UInt8) (inv : CpiInvocati
     UInt64 × (UInt64 → UInt8) :=
   if decodeReq m inv = expected then (0, m) else (1, m)
 
-/-! ### A concrete hooked transfer: 4 base accounts + 3 forwarded extras -/
-
-def xKey (t : Nat) : Bytes := wkey (40 + t)
-/-- Account records: source(W), mint, destination(W), authority(S), token program, and three
-extras (hook program, validation PDA, config) with assorted caller flags. -/
-def xSpecs : List (Bytes × Bool × Bool) :=
-  [(xKey 0, false, true), (xKey 1, false, false), (xKey 2, false, true), (xKey 3, true, false),
-   (wT22, false, false), (xKey 5, false, false), (xKey 6, false, false), (xKey 7, false, true)]
-def xAddr (i : Nat) : Nat := WBASE + 8 + i * 10336
-def xSegs (accsArr : Nat) : List (Nat × List UInt8) :=
-  (xSpecs.zipIdx.map fun ((k, sg, wr), i) => (xAddr i, wRec sg wr k (List.replicate 32 0) 1 [])) ++
-    [(accsArr, (List.range 8).flatMap fun i => if i < 4 then u64b (xAddr i) else u64b (xAddr (i +
-        1)))]
-abbrev XACCS : Nat := 0x200000100
-
 def xExpected (dec : Nat) : CpiInstruction :=
   { transferCheckedInstruction
       { programId := token2022ProgramId, source := .ofBytes (xKey 0),
@@ -73,9 +48,6 @@ def xExpected (dec : Nat) : CpiInstruction :=
 
 def xState (dec : Nat) : SvmState :=
   { mem := segMem (xSegs XACCS), cpiHandler := oracle (xExpected dec) }
-
-def xCall (decArg : UInt8) (s : SvmState) : SvmStep Unit :=
-  tokenTransferCheckedWithExtras (UInt64.ofNat (xAddr 4)) (UInt64.ofNat XACCS) 3 1234 decArg 0 s
 
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in

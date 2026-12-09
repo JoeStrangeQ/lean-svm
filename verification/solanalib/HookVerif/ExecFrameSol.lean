@@ -3,7 +3,8 @@
   The `Execute` memory frame from the program entrypoint, over Solanalib's input layout
   (`serialize`, loaded at `0x400000000`).
 -/
-import HookVerif.ExecOkFrame
+import HookCore.ExecOkFrame
+import HookVerif.BridgeExec
 
 namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook

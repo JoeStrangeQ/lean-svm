@@ -7,7 +7,7 @@
   the checks Solanalib (Agave) makes and lean-svm's callee skips.
 -/
 import HookVerif.SysModelSol
-import HookVerif.SysModelLean
+import HookCore.SysModelLean
 
 namespace HookVerif.SysModel
 open LeanSVM

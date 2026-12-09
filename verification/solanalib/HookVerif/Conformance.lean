@@ -10,9 +10,10 @@
     (lean-svm's `execute_disc_spec`, `init_disc_spec`, `update_disc_spec`,
     `program_discs_spec`).
 -/
-import HookVerif.ReadBack
+import HookCore.ReadBack
 import HookVerif.Interface
-import HookVerif.Witness
+import HookCore.Witness
+import HookVerif.Bridge
 
 namespace HookVerif
 open LeanSVM LeanSVM.TransferHook Examples.TransferHook

@@ -4,7 +4,7 @@
   account in one of the `HookAcctStep` ways (validation: list rewritten in place; config: byte 7;
   payer: lamports only; everything else unchanged).
 -/
-import HookVerif.FxulFrame
+import HookCore.FxulFrame
 import HookVerif.EntryEffectNoCpi
 
 namespace HookVerif

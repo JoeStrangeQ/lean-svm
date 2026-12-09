@@ -15,7 +15,7 @@
     "again a list" is what keeps it.
 -/
 import HookVerif.FxulEffect
-import HookVerif.WitnessInit
+import HookCore.WitnessInit
 import HookVerif.WitnessEntryEffect
 
 namespace HookVerif

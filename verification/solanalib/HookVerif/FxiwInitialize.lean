@@ -8,7 +8,7 @@
   * The payer changes only its lamports; every other account keeps owner and data.
 -/
 import HookVerif.FxiwSetWallet
-import HookVerif.FxiwInitFrame
+import HookCore.FxiwInitFrame
 import HookVerif.ChecksPdaInit
 import HookVerif.ChecksSol
 
